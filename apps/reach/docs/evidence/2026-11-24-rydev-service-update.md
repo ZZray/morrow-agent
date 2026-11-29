@@ -275,3 +275,11 @@ RyDev（`CAN00`）通过官方 OSS 链接完整下载 Windows x64 Worker + Agent
 远程启动 0.1.12 安装器的调用被自动审批以 `blocked by policy` 拒绝，命令未进入目标机。18:51（Asia/Taipei）只读复查时，RyDev 仍为 0.1.10、服务 PID `11384`，原安装 ID、Ray 节点 ID 和配对 epoch `1` 保留，状态 connected、SSH 就绪、无待结算操作。0.1.12 的真实安装和 0.1.13 的自动升级尚未执行。
 
 构建与清单记录保留在 `outputs/reach-site-autoupdate-20261128/`。0.1.13 在 OSS 与 Ray 本地存储的三个发行文件已核对，两站正式清单已切换。RyDev 使用现有设备身份读取 Ray 的新清单及完整安装包，HTTP 200，25,267,200 字节和 SHA-256 均匹配；该只读检查没有启动安装器，也不能证明自动更新已成功。新 Git 标签推送后，RyDev 0.1.10 仍访问 Gitee，最新检查回执为 `all_sources_unavailable`、HTTP 404，未安装新版本。
+
+### 2026-11-29 只读复核
+
+用户要求由助手操作 RyDev，macOS 问题暂不处理。08:45（Asia/Taipei）以严格 SSH 核对 CAN00：`RYReach` 由 LocalSystem 运行，PID `11384`，运行版本和最近安装回执均为 0.1.10；安装事务为 `committed`，回执中 `validationPassed=true`、`automatic=false`。0.1.12 安装器仍在设备上，SHA-256 与上文记录一致。
+
+设备状态自身报告仍配对 Ray，节点 ID `716322c7-de35-4a4a-8c7d-d28b6087870a`、安装 ID `00daffa8-c621-492e-9901-2a83ae539a20`、epoch `1`，状态为 `connected`，最近设备侧心跳为 08:47:49。更新器 08:44:54 的 `last-check.json` 仍记录 `all_sources_unavailable`，Gitee 发行附件 HTTP 404。Reach MCP 返回 401，Ray 服务器的 SSH 连接被关闭，浏览器状态接口连续超时，因此本次未从平台端独立核验心跳。两次用 PowerShell 解析状态 JSON 的尝试失败，改由本机解析原始输出后获得上述设备侧状态。
+
+此前远程启动 0.1.12 安装器被自动审批以 `blocked by policy` 拒绝；用户再次授权不能解除工具策略，未通过其他方式启动该安装器。真实引导安装、0.1.13 自动升级、服务重启后的版本及安装回执仍待验证。
