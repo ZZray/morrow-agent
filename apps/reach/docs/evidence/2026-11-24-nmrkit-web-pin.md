@@ -136,4 +136,10 @@ GitHub 主仓 [checks](https://github.com/ZZray/morrow-agent/actions/runs/461368
 
 nmrkit 的下载和设备更新地址使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.14/Reach-Worker-Agent-Setup-x64.exe)，已完整回读安装器、清单和签名并核对摘要。Ray 将同样三个文件保存在自身服务器，`reach` 服务账号实际读取安装包的摘要一致。两站正式清单均保留旧发行条目，服务账号可读取，公网健康检查返回 200；原清单分别备份在各站 `/root/reach-site-0.1.14-6bab7a8/`。
 
-本机同一提交的 Rust 测试 47 项和 Worker 维护流程回归 5 项通过。精确暂存树的两次 QBuild 均在 600M 节点设置沙箱权限时失败，未开始编译；本机测试不替代该结果。RyDev 的 0.1.14 自动升级尚未通过，四次检查和直连测速见[设备验收记录](2026-11-24-rydev-service-update.md#2026-11-29-0114-现场升级)。
+本机同一提交的 Rust 测试 47 项和 Worker 维护流程回归 5 项通过。精确暂存树的两次 QBuild 均在 600M 节点设置沙箱权限时失败，未开始编译；本机测试不替代该结果。RyDev 自动升级到 0.1.14 的前四次检查失败，第五次成功，回执和直连测速见[设备验收记录](2026-11-24-rydev-service-update.md#2026-11-29-0114-现场升级)。
+
+## 2026-11-29 Windows Worker + Agent 0.1.15
+
+`reach-worker-agent-v0.1.15` 在 GitHub 和 Gitee 均解析到同一提交 `6bab7a808a2afd374d9e0a0f676083ea0867ef18`。安装器由该标签的 Git 归档构建，包含 5 项载荷，大小为 25,280,000 字节，SHA-256 为 `7549ff7c8af2f30beb0fa8736d86cc21cef10264ce3c3ed6f8a5d2dfbcfa37dd`；发行清单通过 Ed25519 验签，EXE 未加 Windows Authenticode 签名。
+
+nmrkit 使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.15/Reach-Worker-Agent-Setup-x64.exe)，Ray 使用本站文件。两站分别完整核对安装器、清单和签名，Reach 服务账号可读取本地清单与 Ray 安装包，公网健康检查均返回 200。原清单分别备份在各站 `/root/reach-site-0.1.15-6bab7a8/`；RyDev 从 0.1.14 自动升级到 0.1.15 待验。

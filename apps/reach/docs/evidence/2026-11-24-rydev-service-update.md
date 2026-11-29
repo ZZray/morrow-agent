@@ -317,3 +317,5 @@ RyDev 首次自然检查于 09:46:11.911 开始，选中 Ray 的 0.1.14，安装
 随后同一只读诊断禁用代理，完整读取 Ray 的 0.1.14 安装包，得到 25,280,000 字节、正确的 SHA-256，耗时 110.204 秒。0.1.13 的下载总时限为 90 秒，类似速度下无法完成下载；该对照支持调整时限，但不能独立证明首次失败就是超时。诊断使用 Python 而不是服务的 reqwest 客户端，且未触发安装；脱敏结果在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-direct-download-probe.json`。
 
 对照 0.1.13 源码，常驻心跳和操作轮询复用运行期间的 API 客户端；每次更新检查会另建客户端，不能复用该连接池。两者的 API 连接时限均为 5 秒、请求总时限均为 12 秒。更新查询把多种非结构化 HTTP 错误归为 `Reach update discovery failed`，因此目前无法判断是新建连接、TLS、响应内容还是其他环节出错；心跳在线也不能证明更新检查的新连接正常。0.1.14 仍保留该查询错误映射，后续验证需继续区分此缺口。
+
+第五次自然检查 `8e56ed24-c82d-433f-8422-f59c0a1fdd82` 于 10:08:02.651 开始，10:08:55.545 完成 Ray 本站下载与二次确认，回执为 `installer_started`、`bound-site`、`verified`。实际 Setup 的大小和摘要与 0.1.14 Git 制品一致，清单通过旧 Worker 内嵌公钥验签。10:09:01.897 的安装回执为 `automatic=true`、`validationPassed=true`，事务 `committed`；服务 PID 由 `29840` 变为 `30388`，运行 Worker 和 Agent 摘要与制品一致，原 installation ID、node ID 和 epoch `1` 均保留。Ray 于 10:13:07.044 收到该节点的 0.1.14 心跳。独立核验摘要在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-fifth-attempt-verified.json`；前四次失败及原因未明仍保留。
