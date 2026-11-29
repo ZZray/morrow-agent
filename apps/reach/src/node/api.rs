@@ -10,6 +10,26 @@ pub struct HttpError {
     pub code: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct SendFailure {
+    pub(crate) timeout: bool,
+    pub(crate) connect: bool,
+}
+
+impl SendFailure {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn retryable(&self) -> bool {
+        self.timeout || self.connect
+    }
+}
+
+impl std::fmt::Display for SendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Reach connection failed; original receipts retained")
+    }
+}
+impl std::error::Error for SendFailure {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +181,17 @@ impl Api {
             .build()?;
         Ok(Self { client, origin: canonical, token: token.into() })
     }
+    #[cfg(all(test, windows))]
+    pub(crate) fn for_maintenance_test(origin: &str) -> Result<Self> {
+        let canonical = canonical_server_url(origin, true)?;
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(12))
+            .build()?;
+        Ok(Self { client, origin: canonical, token: String::new() })
+    }
     pub async fn call(&self, method: Method, route: &str, body: Option<&Value>) -> Result<Value> {
         let mut request = self.client.request(method, format!("{}{route}", self.origin));
         if !self.token.is_empty() {
@@ -169,8 +200,10 @@ impl Api {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let mut response =
-            request.send().await.map_err(|_| anyhow::anyhow!("Reach connection failed; original receipts retained"))?;
+        let mut response = request
+            .send()
+            .await
+            .map_err(|error| SendFailure { timeout: error.is_timeout(), connect: error.is_connect() })?;
         let status = response.status();
         ensure!(response.content_length().unwrap_or(0) <= 2_097_152, "Reach response exceeds limit");
         let mut bytes = Vec::new();

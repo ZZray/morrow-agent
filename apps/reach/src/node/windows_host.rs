@@ -1,6 +1,6 @@
 // Copyright (c) Ray Zhang. Windows service and authenticated local control transport.
 use crate::{
-    api::HttpError,
+    api::{Api, HttpError, SendFailure},
     control::{self, Command, Control, Request},
     ledger::Ledger,
     pairing,
@@ -453,6 +453,40 @@ pub async fn serve(root: PathBuf, owner_sid: String, stop: Arc<AtomicBool>, fore
     outcome.and(transport_result)
 }
 
+async fn maintenance_pending<F, Fut>(mut request: F, stop: &AtomicBool, deadline: tokio::time::Instant) -> Result<Value>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    let pending = tokio::time::timeout_at(deadline, async {
+        ensure!(!stop.load(Ordering::SeqCst), "Reach host is stopping; maintenance was not acknowledged");
+        match request().await {
+            Err(error) if error.downcast_ref::<SendFailure>().is_some_and(SendFailure::retryable) => {
+                ensure!(!stop.load(Ordering::SeqCst), "Reach host is stopping; maintenance was not acknowledged");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                ensure!(!stop.load(Ordering::SeqCst), "Reach host is stopping; maintenance was not acknowledged");
+                request().await
+            }
+            result => result,
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Reach maintenance pending check timed out; original receipts retained"))?
+    .map_err(|error| {
+        if let Some(failure) = error.downcast_ref::<SendFailure>() {
+            anyhow::anyhow!(
+                "Reach maintenance pending send failed (timeout={}, connect={}); original receipts retained",
+                failure.timeout,
+                failure.connect
+            )
+        } else {
+            error
+        }
+    })?;
+    ensure!(!stop.load(Ordering::SeqCst), "Reach host is stopping; maintenance was not acknowledged");
+    Ok(pending)
+}
+
 async fn maintenance_stop(ledger: &Ledger, control: &Control) -> Result<Value> {
     let identity = ledger.identity()?;
     ensure!(identity.pending_pair.is_none(), "finish original pairing before maintenance");
@@ -461,8 +495,14 @@ async fn maintenance_stop(ledger: &Ledger, control: &Control) -> Result<Value> {
         "settle original operations and receipts before maintenance"
     );
     if let Some(server) = &identity.server {
-        let api = crate::api::Api::new(server, &identity.secret, identity.development)?;
-        let pending = api.call(reqwest::Method::GET, "/api/v1/node/pending", None).await?;
+        let api = Api::new(server, &identity.secret, identity.development)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let pending = maintenance_pending(
+            || api.call(reqwest::Method::GET, "/api/v1/node/pending", None),
+            &control.stop,
+            deadline,
+        )
+        .await?;
         ensure!(
             pending["operations"].as_array().context("invalid pending response")?.is_empty(),
             "reconcile original remote operations before maintenance"
@@ -470,7 +510,10 @@ async fn maintenance_stop(ledger: &Ledger, control: &Control) -> Result<Value> {
     }
     let mut result = ledger.summary()?;
     result["maintenanceStopRequested"] = Value::Bool(true);
-    control.stop.store(true, Ordering::SeqCst);
+    ensure!(
+        control.stop.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok(),
+        "Reach host is stopping; maintenance was not acknowledged"
+    );
     control.set_phase(control::STOPPING);
     Ok(result)
 }
@@ -623,4 +666,173 @@ pub fn dispatch(root: PathBuf, owner: String) -> Result<()> {
         std::io::Error::last_os_error()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn respond_once(listener: TcpListener, status: &str, body: &str, declared: usize) -> bool {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await.unwrap();
+        let response = format!("HTTP/1.1 {status}\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n{body}");
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_millis(500), listener.accept()).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn pending_rechecks_a_connection_failure_within_the_same_budget() {
+        for (timeout, connect) in [(true, false), (false, true), (true, true)] {
+            let stop = AtomicBool::new(false);
+            let started = tokio::time::Instant::now();
+            let mut attempts = 0;
+            let value = maintenance_pending(
+                || {
+                    attempts += 1;
+                    let result = if attempts == 1 {
+                        Err(SendFailure { timeout, connect }.into())
+                    } else {
+                        Ok(json!({"operations":[]}))
+                    };
+                    std::future::ready(result)
+                },
+                &stop,
+                started + Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert!(started.elapsed() >= Duration::from_millis(300));
+            assert_eq!(value["operations"], json!([]));
+            assert!(!stop.load(Ordering::SeqCst));
+        }
+
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+        let error = maintenance_pending(
+            || {
+                attempts += 1;
+                std::future::ready(Err(SendFailure { timeout: false, connect: false }.into()))
+            },
+            &stop,
+            tokio::time::Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(error.to_string().contains("timeout=false, connect=false"));
+        assert!(!stop.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn pending_does_not_retry_http_or_response_body_errors() {
+        for (status, body, declared) in
+            [("503 Service Unavailable", r#"{"error":{"code":"unavailable"}}"#, 32), ("200 OK", "{\"partial\"", 100)]
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(respond_once(listener, status, body, declared));
+            let api = Api::for_maintenance_test(&format!("http://{address}")).unwrap();
+            let stop = AtomicBool::new(false);
+            let error = maintenance_pending(
+                || api.call(reqwest::Method::GET, "/api/v1/node/pending", None),
+                &stop,
+                tokio::time::Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap_err();
+            if status.starts_with("503") {
+                assert_eq!(error.downcast_ref::<HttpError>().map(|error| error.status), Some(503));
+            } else {
+                assert!(error.downcast_ref::<SendFailure>().is_none());
+            }
+            assert!(!stop.load(Ordering::SeqCst));
+            assert!(!server.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_stops_at_the_shared_deadline_without_acknowledging() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        });
+        let api = Api::for_maintenance_test(&format!("http://{address}")).unwrap();
+        let stop = AtomicBool::new(false);
+        let started = tokio::time::Instant::now();
+        let error = maintenance_pending(
+            || api.call(reqwest::Method::GET, "/api/v1/node/pending", None),
+            &stop,
+            started + Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!stop.load(Ordering::SeqCst));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_recheck_cannot_extend_the_original_deadline() {
+        let stop = AtomicBool::new(false);
+        let started = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let error = maintenance_pending(
+            || {
+                attempts += 1;
+                let attempt = attempts;
+                async move {
+                    if attempt == 1 {
+                        Err(SendFailure { timeout: true, connect: true }.into())
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        Ok(json!({"operations":[]}))
+                    }
+                }
+            },
+            &stop,
+            started + Duration::from_millis(450),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        assert_eq!(attempts, 2);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!stop.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn pending_does_not_recheck_after_external_stop() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let (first_failed, received) = oneshot::channel();
+        let stopper = tokio::spawn(async move {
+            received.await.unwrap();
+            signal.store(true, Ordering::SeqCst);
+        });
+        let mut first_failed = Some(first_failed);
+        let mut attempts = 0;
+        let error = maintenance_pending(
+            || {
+                attempts += 1;
+                if let Some(sender) = first_failed.take() {
+                    let _ = sender.send(());
+                }
+                std::future::ready(Err(SendFailure { timeout: false, connect: true }.into()))
+            },
+            &stop,
+            tokio::time::Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("host is stopping"));
+        assert_eq!(attempts, 1);
+        stopper.await.unwrap();
+    }
 }

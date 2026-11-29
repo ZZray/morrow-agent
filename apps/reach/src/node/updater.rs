@@ -86,14 +86,6 @@ fn invalid(error: impl Display) -> ProbeError {
     ProbeError::Invalid(error.to_string())
 }
 
-fn outbound(error: reqwest::Error) -> ProbeError {
-    if error.is_redirect() {
-        invalid(error.without_url())
-    } else {
-        ProbeError::Unavailable(error.without_url().to_string())
-    }
-}
-
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -252,13 +244,17 @@ async fn query_site(api: &Api, package: Package, signer: &[u8], current: [u16; 3
     select_update(catalog, package, signer, current)
 }
 
-fn download_client() -> reqwest::Result<Client> {
+fn download_client_builder(total: Duration, idle: Duration) -> reqwest::ClientBuilder {
     Client::builder()
         .user_agent("RY-Reach-Updater")
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(90))
+        .timeout(total)
+        .read_timeout(idle)
         .redirect(Policy::none())
-        .build()
+}
+
+fn download_client() -> reqwest::Result<Client> {
+    download_client_builder(Duration::from_secs(600), Duration::from_secs(30)).build()
 }
 
 fn download_request(
@@ -299,32 +295,103 @@ fn download_request(
     }
 }
 
-async fn download(request: RequestBuilder, manifest: &Manifest, installer: &Path) -> ProbeResult<()> {
-    let mut response = request.send().await.map_err(outbound)?;
+#[derive(Debug)]
+struct DownloadFailure {
+    error: ProbeError,
+    stage: &'static str,
+    received_bytes: u64,
+    expected_bytes: u64,
+    is_timeout: bool,
+    is_connect: bool,
+    is_decode: bool,
+    is_body: bool,
+    is_request: bool,
+}
+impl DownloadFailure {
+    fn new(error: ProbeError, stage: &'static str, received_bytes: u64, expected_bytes: u64) -> Self {
+        Self {
+            error,
+            stage,
+            received_bytes,
+            expected_bytes,
+            is_timeout: false,
+            is_connect: false,
+            is_decode: false,
+            is_body: false,
+            is_request: false,
+        }
+    }
+
+    fn transport(error: reqwest::Error, stage: &'static str, received_bytes: u64, expected_bytes: u64) -> Self {
+        let failure = if error.is_redirect() {
+            invalid("release download redirect rejected")
+        } else {
+            ProbeError::Unavailable("release download transfer failed".into())
+        };
+        Self {
+            error: failure,
+            stage,
+            received_bytes,
+            expected_bytes,
+            is_timeout: error.is_timeout(),
+            is_connect: error.is_connect(),
+            is_decode: error.is_decode(),
+            is_body: error.is_body(),
+            is_request: error.is_request(),
+        }
+    }
+
+    fn receipt(&self) -> Value {
+        json!({
+            "stage": self.stage, "receivedBytes": self.received_bytes, "expectedBytes": self.expected_bytes,
+            "isTimeout": self.is_timeout, "isConnect": self.is_connect,
+            "isDecode": self.is_decode, "isBody": self.is_body, "isRequest": self.is_request,
+        })
+    }
+}
+
+async fn download(
+    request: RequestBuilder,
+    manifest: &Manifest,
+    installer: &Path,
+) -> std::result::Result<(), DownloadFailure> {
+    let failure = |error, stage, received| DownloadFailure::new(error, stage, received, manifest.size);
+    let mut response =
+        request.send().await.map_err(|error| DownloadFailure::transport(error, "request", 0, manifest.size))?;
     if response.status().is_redirection() {
-        return Err(invalid("release download redirect rejected"));
+        return Err(failure(invalid("release download redirect rejected"), "response", 0));
     }
     if !response.status().is_success() {
-        return Err(ProbeError::Unavailable(format!("release download HTTP {}", response.status().as_u16())));
+        return Err(failure(
+            ProbeError::Unavailable(format!("release download HTTP {}", response.status().as_u16())),
+            "response",
+            0,
+        ));
     }
     if response.content_length().is_some_and(|length| length != manifest.size) {
-        return Err(invalid("installer Content-Length differs from the signed size"));
+        return Err(failure(invalid("installer Content-Length differs from the signed size"), "response", 0));
     }
-    let mut output = OpenOptions::new().write(true).create_new(true).open(installer).map_err(invalid)?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(installer)
+        .map_err(|error| failure(invalid(error), "open", 0))?;
     let mut digest = Sha256::new();
     let mut size = 0;
-    while let Some(chunk) = response.chunk().await.map_err(outbound)? {
+    while let Some(chunk) =
+        response.chunk().await.map_err(|error| DownloadFailure::transport(error, "body", size, manifest.size))?
+    {
         size += chunk.len() as u64;
         if size > manifest.size {
-            return Err(invalid("installer exceeded the signed size"));
+            return Err(failure(invalid("installer exceeded the signed size"), "body", size));
         }
         digest.update(&chunk);
-        output.write_all(&chunk).map_err(invalid)?;
+        output.write_all(&chunk).map_err(|error| failure(invalid(error), "write", size))?;
     }
     if size != manifest.size || format!("{:x}", digest.finalize()) != manifest.sha256 {
-        return Err(invalid("installer bytes differ from the signed SHA-256 or size"));
+        return Err(failure(invalid("installer bytes differ from the signed SHA-256 or size"), "verify", size));
     }
-    output.sync_all().map_err(invalid)?;
+    output.sync_all().map_err(|error| failure(invalid(error), "sync", size))?;
     Ok(())
 }
 
@@ -454,7 +521,10 @@ async fn check(
             "version": manifest.version, "tag": manifest.tag, "commit": manifest.commit,
             "installerSha256": manifest.sha256, "size": manifest.size, "agentSha256": manifest.agent_sha256,
         });
-        download(request, &manifest, &installer).await?;
+        if let Err(failure) = download(request, &manifest, &installer).await {
+            status["downloadFailure"] = failure.receipt();
+            return Err(failure.error);
+        }
         // The binding can be revoked or its published release withdrawn during a download.
         let confirmation = match query_site(&api, package, signer, current).await {
             Ok(offered) => offered.confirms(&manifest),
@@ -894,9 +964,174 @@ mod tests {
         let path = std::env::temp_dir().join(format!("reach-download-{}.exe", uuid::Uuid::new_v4()));
         let client = download_client().unwrap();
         let result = download(client.get(url), &candidate.manifest, &path).await;
-        assert!(matches!(result, Err(ProbeError::Invalid(reason)) if reason == "release download redirect rejected"));
+        assert!(
+            matches!(result, Err(DownloadFailure { error: ProbeError::Invalid(reason), .. }) if reason == "release download redirect rejected")
+        );
         assert!(!path.exists());
         server.await.unwrap();
+    }
+
+    fn download_manifest(bytes: &[u8]) -> Manifest {
+        Manifest {
+            schema: 1,
+            tag: "reach-v0.2.0".into(),
+            version: "0.2.0".into(),
+            commit: "a".repeat(40),
+            platform: "windows-x64".into(),
+            installer: INSTALLER.into(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            agent_sha256: None,
+        }
+    }
+
+    async fn download_fixture(
+        manifest: &Manifest,
+        chunks: Vec<(Duration, Vec<u8>)>,
+        content_length: Option<usize>,
+        total: Duration,
+        idle: Duration,
+    ) -> (std::result::Result<(), DownloadFailure>, Option<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/release?secret=must-not-appear", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut incoming = [0; 1024];
+            if socket.read(&mut incoming).await.is_err() {
+                return;
+            }
+            let length = content_length.map(|value| format!("Content-Length: {value}\r\n")).unwrap_or_default();
+            if socket
+                .write_all(format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n").as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+            for (delay, chunk) in chunks {
+                tokio::time::sleep(delay).await;
+                if socket.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let client = download_client_builder(total, idle).no_proxy().build().unwrap();
+        let path = std::env::temp_dir().join(format!("reach-download-{}.exe", uuid::Uuid::new_v4()));
+        let result = download(client.get(url), manifest, &path).await;
+        let output = fs::read(&path).ok();
+        let _ = fs::remove_file(path);
+        server.abort();
+        let _ = server.await;
+        (result, output)
+    }
+
+    #[tokio::test]
+    async fn continuously_progressing_slow_download_resets_idle_timeout() {
+        let bytes = vec![0x5a; 256];
+        let manifest = download_manifest(&bytes);
+        let chunks = bytes
+            .chunks(64)
+            .enumerate()
+            .map(|(index, chunk)| {
+                (if index == 0 { Duration::ZERO } else { Duration::from_millis(220) }, chunk.to_vec())
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let (result, output) =
+            download_fixture(&manifest, chunks, Some(bytes.len()), Duration::from_secs(4), Duration::from_millis(500))
+                .await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(start.elapsed() >= Duration::from_millis(500));
+        assert_eq!(output.as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[tokio::test]
+    async fn stalled_download_records_idle_timeout_without_sensitive_error_text() {
+        let bytes = vec![0x5a; 256];
+        let manifest = download_manifest(&bytes);
+        let chunks = vec![(Duration::ZERO, bytes[..64].to_vec()), (Duration::from_secs(1), bytes[64..].to_vec())];
+        let (result, _) =
+            download_fixture(&manifest, chunks, Some(bytes.len()), Duration::from_secs(3), Duration::from_millis(150))
+                .await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error.error, ProbeError::Unavailable(reason) if reason == "release download transfer failed")
+        );
+        assert_eq!(error.stage, "body");
+        assert_eq!((error.received_bytes, error.expected_bytes), (64, 256));
+        assert!(error.is_timeout);
+        assert!(!error.is_connect);
+        let receipt = error.receipt();
+        assert_eq!(
+            receipt,
+            json!({"stage":"body", "receivedBytes":64, "expectedBytes":256, "isTimeout":true, "isConnect":false,
+                   "isDecode":true, "isBody":false, "isRequest":false})
+        );
+        assert!(!format!("{error:?} {receipt}").contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn total_deadline_bounds_a_download_that_keeps_making_progress() {
+        let bytes = vec![0x5a; 256];
+        let manifest = download_manifest(&bytes);
+        let chunks = bytes
+            .chunks(64)
+            .enumerate()
+            .map(|(index, chunk)| {
+                (if index == 0 { Duration::ZERO } else { Duration::from_millis(200) }, chunk.to_vec())
+            })
+            .collect();
+        let (result, _) = download_fixture(
+            &manifest,
+            chunks,
+            Some(bytes.len()),
+            Duration::from_millis(450),
+            Duration::from_millis(800),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(matches!(error.error, ProbeError::Unavailable(_)));
+        assert_eq!(error.stage, "body");
+        assert!(error.received_bytes > 0 && error.received_bytes < error.expected_bytes);
+        assert!(error.is_timeout);
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_tampered_installer_never_passes_verification() {
+        let bytes = vec![0x5a; 256];
+        let mut manifest = download_manifest(&bytes);
+        for content_length in [Some(bytes.len()), None] {
+            let chunks = vec![(Duration::ZERO, bytes[..64].to_vec())];
+            let (result, _) =
+                download_fixture(&manifest, chunks, content_length, Duration::from_secs(2), Duration::from_secs(1))
+                    .await;
+            let error = result.unwrap_err();
+            if content_length.is_some() {
+                assert!(matches!(error.error, ProbeError::Unavailable(_)));
+                assert_eq!(error.stage, "body");
+                assert!(error.is_decode);
+            } else {
+                assert!(matches!(error.error, ProbeError::Invalid(_)));
+                assert_eq!(error.stage, "verify");
+                assert!(!error.is_decode);
+            }
+            assert_eq!((error.received_bytes, error.expected_bytes), (64, 256));
+            assert!(!error.is_timeout);
+        }
+        manifest.sha256 = "0".repeat(64);
+        let (result, _) = download_fixture(
+            &manifest,
+            vec![(Duration::ZERO, bytes)],
+            Some(256),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(matches!(error.error, ProbeError::Invalid(_)));
+        assert_eq!(error.stage, "verify");
+        assert_eq!((error.received_bytes, error.expected_bytes), (256, 256));
     }
 
     #[test]

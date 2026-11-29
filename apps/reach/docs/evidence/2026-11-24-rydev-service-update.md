@@ -293,3 +293,11 @@ RyDev（`CAN00`）通过官方 OSS 链接完整下载 Windows x64 Worker + Agent
 安装事务于 09:02:42 进入 `stopping`，随后记录 `rolled_back`；安装器已退出，退出码未获取。原始安装日志为 `installation failed: Install failed and previous program restored: Error: Reach connection failed; original receipts retained`。回滚后服务仍为 0.1.12、PID `6120`，最新安装回执仍为 0.1.12；设备自身报告连接 Ray，09:03:49 有心跳。首次尝试的只读摘要保存在本机 `outputs/rydev-site-autoupdate-20261129/first-attempt-observed.json`。
 
 结合事务阶段和 `5a4f189` 源码，失败发生在旧服务停止前的维护检查：服务需向绑定站点请求 `/api/v1/node/pending` 并核对待处理操作。客户端将请求发送失败转换成上述通用错误，因此现有日志不能区分 DNS、连接、TLS 或超时等底层原因。首次自动升级失败，0.1.13 的实际安装和重启后回执尚未通过；更新器会按自身周期继续检查，不能把 `installer_started` 当作升级成功。
+
+### 2026-11-29 自然重试与成功回执
+
+第二次自然检查于 09:07:38 开始，已选中 0.1.13，但约 90 秒后包体读取失败，回执为 `all_sources_unavailable`、`error decoding response body`；没有完成二次确认，也没有启动安装器。该耗时接近当时下载客户端的 90 秒总时限，但原始错误不足以单独证明超时是根因。
+
+第三次自然检查于 09:14:08 开始，完成 Ray 本站下载和二次确认；设备实际安装器摘要仍为 `b08ce64eec7336ded578007e4019a4957b6ca49479dc2651b4e323b7bdbf8fef`。09:15:31 的安装回执为 0.1.13、`automatic=true`、`validationPassed=true`，事务为 `committed`。服务 PID 由 `6120` 变为 `29840`，运行 Worker SHA-256 `a533ece25a5ee75a2925576894f59fd084159b2192ed3da6ce2f160a9b4ce949` 和已安装 Agent SHA-256 `44e91b90a2b0cd358748a54e9d455def8b5563bc4ea0e7ea15015eefbb6dd0a7` 均与 Git 制品回执一致。
+
+设备的 installation ID、node ID 和 epoch `1` 均未变化。Ray 账本于 09:16:35 收到该节点的 0.1.13 心跳，状态为 `connected`。两次失败与第三次成功的原始尝试均保留；第三次只读摘要在本机 `outputs/rydev-site-autoupdate-20261129/third-attempt-observed.json`。本次结果证明 RyDev 经 Ray 自动完成了 0.1.12 到 0.1.13 的升级，不消除前两次失败及其底层原因未明的事实。
