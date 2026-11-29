@@ -213,7 +213,7 @@ Reach 继续作为独立基础产品；HandWave 的方向调整为云端对话�
 来源为 Codex 会话 `01a20b0e-dd9f-7b02-8151-9404cb5fe93f` 中用户的直接要求和后续修正。
 
 - **维护归属已确认。** 后续开发统一在 `E:/repos/morrow-agent`，Reach 位于 `apps/reach/`。本机与 GitHub `main` 在核对时指向迁移合并 `4f258264405049ace92afba31b0497e21f6057b8`。历史 ARA 工作只用于核对来源，独立构建和验收不计入 Morrow 当前版本。
-- **发行要求已确认。** 自更新以 Git 发行版本为源；GitHub `ZZray/morrow-agent` 与 Gitee `rzjw/morrow-agent` 的相关授权推送使用同一提交与标签。本机已添加 `gitee` 远端。远端读取未返回分支或标签，首次同步及发行附件待后续发布核验。GitHub 不可达时用 Gitee，并建议预留 Reach 同版本 HTTPS 下载缓存。更新及回退以[安装更新合同](../installation-update.md)为准。
+- **2026-11-24 发行要求。** 当时的自更新方案以 Git 发行版本为源；GitHub `ZZray/morrow-agent` 与 Gitee `rzjw/morrow-agent` 的相关授权推送使用同一提交与标签。本机已添加 `gitee` 远端。远端读取未返回分支或标签，首次同步及发行附件当时待发布核验；GitHub 不可达时用 Gitee，并建议预留 Reach 同版本 HTTPS 下载缓存。2026-11-28 用户将 Windows Worker + Agent 更新改为[绑定站点分发](#site-worker-updates-20261128)，双端继续同步源码与标签；更新及回退以[安装更新合同](../installation-update.md)为准。
 - **常驻要求已确认。** Windows 核心守护以服务形式安装，并安排系统在异常退出后自动重启。当前安装源仅配置自动延迟启动，新恢复行为仍待实现与真实 SCM 验收。
 - **Web 方向已确认。** 为 `https://nmrkit.ciqtek.com/reach/` 设计独立控制台，范围是设备管理、配置和操作、上线通知、下载和 MCP。采用 Microsoft 登录并让 Windows Hello 处理 PIN，账户范围和租户留待接入。该入口使用 Reach 独立会话，LabSlot 不参与。见[前端设计交接](../handoffs/2026-11-24-web-control.md)。本次要求用于交接，目标入口上的新版本处于待部署状态。
 

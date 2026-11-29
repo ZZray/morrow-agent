@@ -4,7 +4,7 @@ macOS 和 Linux 的终端用法见[Worker 便携预览版](../packaging/portable
 
 输出目录需要支持硬链接。打包不会覆盖同名归档或校验文件；若进程中断后只留下归档，先核对现场并更换输出目录或人工处理残留文件，再重新打包。发布前应核对归档和 `.sha256` 文件成对存在且摘要一致。
 
-作者：Ray Zhang（Ray）。更新：2026-11-24。范围：D05、C03/C04、I01–I06。状态：服务宿主、桌面及Agent完整载荷、安装/卸载入口候选已实现；真实 UAC/SCM/SYSTEM、升级故障与干净机器安装尚未验收，不能代表 I01–I06 完成。
+作者：Ray Zhang（Ray）。更新：2026-11-29。范围：D05、C03/C04、I01–I06。状态：服务宿主、桌面及 Agent 完整载荷、安装/卸载入口候选已实现；RyDev 的 SCM/LocalSystem 自动升级已实测，真实 UAC、其他版本的升级故障和干净机器安装仍需分别验收，不能据此认定 I01–I06 全部完成。
 
 ## 用户动作与安装组成
 
@@ -28,7 +28,7 @@ macOS 和 Linux 的终端用法见[Worker 便携预览版](../packaging/portable
 
 离线 OpenSSH 随包提供。用户可在本机启用，也可在设备上线后通过 Agent 调用受管启用或排查流程。SSH 未启用和 SSH 故障分别显示在设备状态中，Worker 和 Agent 继续工作。升级时保留设备身份、现有 SSH 配置和已选择的启用状态。[产品决定](knowledge/product-decisions.md#worker-agent-desk-20261124)
 
-此顺序待实现。现有 Windows 完整包在暂存 Agent 之前执行 `EnsureReachSshd`，当前自更新只接受 Node-only 的 schema 1。默认包切换前需让完整包进入签名与更新验证，并实测从旧包迁移、失败回退，以及 GitHub 和 Gitee 更新后保留 Agent。
+2026-11-27 的历史记录中，此安装顺序尚待实现：当时的 Windows 完整包在暂存 Agent 之前执行 `EnsureReachSshd`，自更新只接受 Node-only 的 schema 1。后续 Worker + Agent 整包已接入 schema 2 站点更新，RyDev 从 0.1.14 自动升级到 0.1.15 的回执见[现场记录](evidence/2026-11-24-rydev-service-update.md#2026-11-29-0115-现场升级)。SSH 准备顺序、其他旧包迁移和故障恢复按当前实现及各自验收结果确认。
 
 ## 状态与本机身份
 

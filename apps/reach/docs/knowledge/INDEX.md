@@ -7,6 +7,7 @@
 | 条目 | 内容 | 来源与状态 |
 |---|---|---|
 | [Worker 从绑定站点更新](product-decisions.md#site-worker-updates-20261128) | 设备向绑定站点查询更新，nmrkit 使用阿里云，Ray 由本站提供安装包 | 2026-11-29 两站已发布 0.1.15；RyDev 经 Ray 自动升级至 0.1.15 |
+| [Git 提交与站点发布流程](reach-release-workflow.md) | 双端源码与标签、Git 构建签名、两站发布及设备回执 | 2026-11-29；Windows Worker + Agent 实施顺序与验证边界 |
 | [操作记录搜索聚焦、分页与 7 天滚动清理](product-decisions.md#operations-search-pagination-cleanup-20261128) | 修复 `.find` 聚焦竖线与窄屏折行、真服务端 `20/50` 分页、去小字备注右键删除、4 范围物理清理与默认 7 天自动滚动保留 | 2026-11-28 用户确认；124/124 单测通过，4bbc977 已同步并双端部署（Ray 733752、nmrkit 956058） |
 | [SSH 中转、UDP 打洞和连接方式查询](product-decisions.md#ssh-transport-20261128) | Windows 包的密钥归属、两条 SSH 数据路径、后台和 MCP 所需的设备连接信息 | 2026-11-28 用户确认。RyDev 办公网直连和生产 Ray 中转通过。手机热点到办公网的 UDP 握手超时，自动回退成功。设备连接摘要待验收 |
 | [SSH 的 IPv6 直连](product-decisions.md#starferry-ipv6-20261128) | IPv4 和 IPv6 共用 UDP 端口，命令结果记录实际地址族，握手失败自动中转 | 2026-11-28 用户确认。Windows 环回、两组混合版本和中转回归通过，公网 IPv6 直连待验 |
@@ -17,7 +18,7 @@
 | [Codex 直接调用远端 Agent 验收](product-decisions.md#codex-remote-agent-test-20261127) | 后续远端 Agent 验收入口及 Ray Desk 线上证据 | 2026-11-27 用户决定。RyDev 远端实测和原始回执已核对；工具面板发送现象暂缓处理 |
 | [Windows 必装 Agent、SSH 按需启用及 nmrkit 对话](product-decisions.md#worker-agent-desk-20261124) | Worker 与 Agent 独立上线，离线 OpenSSH 随包，启用现有 Reach Desk 与 PIN 会话 | 2026-11-24 用户决定。首装行为与 Desk 上线待实施和验收 |
 | [Windows 双击安装后配置地址](product-decisions.md#windows-双击安装后配置地址2026-11-24) | 安装后弹窗、原启动身份及现有配置入口 | 2026-11-24 用户决定；隔离验证通过，RyDev 待重试 |
-| [双端 Git 发布与独立 Web 管理](product-decisions.md#release-web-20261124) | Morrow 唯一维护位置、GitHub/Gitee、Git 自更新、Windows 服务恢复及独立控制台范围 | 2026-11-24 用户决定；镜像首同步、更新、身份及新入口待交付 |
+| [双端 Git 发布与独立 Web 管理](product-decisions.md#release-web-20261124) | Morrow 唯一维护位置、GitHub/Gitee、历史更新方案及独立控制台范围 | 2026-11-24 用户决定；源码和标签已同步，Windows 更新方式以[绑定站点决定](product-decisions.md#site-worker-updates-20261128)为准 |
 | [产品决定及来源](product-decisions.md) | Reach 命名、作者、完全控制、Ray 统一登录、Reach Desk 归属，以及本地测试/部署暂缓 | 2026-11-01/02/03 用户会话；要求与运行验收分别记录 |
 | [迁入 Morrow Agent](product-decisions.md#迁入-morrow-agent2026-11-13) | 当前父仓、业务用例边界和本次 Git 授权 | 2026-11-13 用户直接指定；源码迁移不等于功能验收 |
 | [常驻与 Starferry 独立复验案例](../evidence/independent-validation-20261114.md) | 多网卡提名竞态、服务 SSH 身份、离线准备、outbox 退避、STUN 与健康路由修复，保留首次失败 | 2026-11-14；本地回归通过，SCM/公网 NAT 待验，真实安装工具策略阻断 |

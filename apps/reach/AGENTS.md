@@ -40,7 +40,7 @@
 
 ## 文档与 Git
 
-- 自 2026-11-24 起，Reach 后续开发、文档、验证与发布的唯一维护目录为 `E:/repos/morrow-agent/apps/reach`。对 Reach 相关分支和发行标签已获授权的推送，在父仓提交一次，把同一提交和标签同步推送到 GitHub `origin` 与 Gitee `gitee`，分别核对远端 SHA。两端发行附件也需分别发布并核对字节摘要。见[双端 Git 发布与独立 Web 管理](docs/knowledge/product-decisions.md#release-web-20261124)。
+- 自 2026-11-24 起，Reach 后续开发、文档、验证与发布的唯一维护目录为 `E:/repos/morrow-agent/apps/reach`。对 Reach 相关分支和发行标签已获授权的推送，在父仓提交一次，把同一提交和标签同步推送到 GitHub `origin` 与 Gitee `gitee`，分别核对远端 SHA。2026-11-28 用户改为 Worker 从绑定站点更新：Ray 使用本站文件，nmrkit 使用 OSS；仅在指定使用 GitHub/Gitee 发行附件时发布并核对相应附件。执行顺序与验收见[提交与发布流程](docs/knowledge/reach-release-workflow.md)。
 - 用户原话和明确修正写入项目知识库，保留来源、日期、作用域与验证状态；实施计划和临时进度不当作耐久知识。
 - 技术文档按 `docs/document-design.md` 分工，避免多份文件维护同一合同。
 - 实质改写文档后使用 humanizer 做文字审读，保留事实、来源、术语及未验证状态。
