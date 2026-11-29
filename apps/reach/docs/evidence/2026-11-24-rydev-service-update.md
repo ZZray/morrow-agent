@@ -319,3 +319,11 @@ RyDev 首次自然检查于 09:46:11.911 开始，选中 Ray 的 0.1.14，安装
 对照 0.1.13 源码，常驻心跳和操作轮询复用运行期间的 API 客户端；每次更新检查会另建客户端，不能复用该连接池。两者的 API 连接时限均为 5 秒、请求总时限均为 12 秒。更新查询把多种非结构化 HTTP 错误归为 `Reach update discovery failed`，因此目前无法判断是新建连接、TLS、响应内容还是其他环节出错；心跳在线也不能证明更新检查的新连接正常。0.1.14 仍保留该查询错误映射，后续验证需继续区分此缺口。
 
 第五次自然检查 `8e56ed24-c82d-433f-8422-f59c0a1fdd82` 于 10:08:02.651 开始，10:08:55.545 完成 Ray 本站下载与二次确认，回执为 `installer_started`、`bound-site`、`verified`。实际 Setup 的大小和摘要与 0.1.14 Git 制品一致，清单通过旧 Worker 内嵌公钥验签。10:09:01.897 的安装回执为 `automatic=true`、`validationPassed=true`，事务 `committed`；服务 PID 由 `29840` 变为 `30388`，运行 Worker 和 Agent 摘要与制品一致，原 installation ID、node ID 和 epoch `1` 均保留。Ray 于 10:13:07.044 收到该节点的 0.1.14 心跳。独立核验摘要在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-fifth-attempt-verified.json`；前四次失败及原因未明仍保留。
+
+### 2026-11-29 0.1.15 现场升级
+
+两站发布由同一 Git 提交构建的 0.1.15 后，RyDev 的 0.1.14 更新器于 10:19:30.700 开始自然检查。尝试 `8b222eaa-f48f-4b05-abf5-1cc6c247eb18` 在 10:20:23.426 记录 `installer_started`：来源为 Ray 本站 `bound-site`，更新二次确认 `verified`。实际 Setup 为 25,280,000 字节，SHA-256 为 `7549ff7c8af2f30beb0fa8736d86cc21cef10264ce3c3ed6f8a5d2dfbcfa37dd`，与 Git 制品一致；清单通过 0.1.14 内嵌公钥的独立验签。
+
+10:20:29.691 安装回执为 `automatic=true`、`validationPassed=true`，事务 `committed`。服务 PID 由 `30388` 变为 `12024`，实际 Worker 和 Agent 的摘要均与 0.1.15 制品一致，原 installation ID、node ID 和 epoch `1` 保留。Ray 于 10:20:31.734 收到 0.1.15 心跳，设备侧于 10:21:29.549 记录心跳。独立核验摘要在本机 `outputs/rydev-site-autoupdate-20261129/0.1.15-attempt-8b222eaa-verified.json`。
+
+此次完整检查耗时 52.726 秒，没有在现场触发超过旧版 90 秒的下载，也未观察到维护查询重试；相关慢速、超时和重试分支由本机测试覆盖。此前更新发现阶段的三次通用失败原因仍未确认。

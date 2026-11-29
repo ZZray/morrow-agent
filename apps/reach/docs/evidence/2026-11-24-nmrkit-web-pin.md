@@ -142,4 +142,4 @@ nmrkit 的下载和设备更新地址使用 [OSS 安装包](https://ciqtek-updat
 
 `reach-worker-agent-v0.1.15` 在 GitHub 和 Gitee 均解析到同一提交 `6bab7a808a2afd374d9e0a0f676083ea0867ef18`。安装器由该标签的 Git 归档构建，包含 5 项载荷，大小为 25,280,000 字节，SHA-256 为 `7549ff7c8af2f30beb0fa8736d86cc21cef10264ce3c3ed6f8a5d2dfbcfa37dd`；发行清单通过 Ed25519 验签，EXE 未加 Windows Authenticode 签名。
 
-nmrkit 使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.15/Reach-Worker-Agent-Setup-x64.exe)，Ray 使用本站文件。两站分别完整核对安装器、清单和签名，Reach 服务账号可读取本地清单与 Ray 安装包，公网健康检查均返回 200。原清单分别备份在各站 `/root/reach-site-0.1.15-6bab7a8/`；RyDev 从 0.1.14 自动升级到 0.1.15 待验。
+nmrkit 使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.15/Reach-Worker-Agent-Setup-x64.exe)，Ray 使用本站文件。两站分别完整核对安装器、清单和签名，Reach 服务账号可读取本地清单与 Ray 安装包，公网健康检查均返回 200。原清单分别备份在各站 `/root/reach-site-0.1.15-6bab7a8/`；RyDev 已从 0.1.14 经 Ray 自动升级到 0.1.15，回执见[设备验收记录](2026-11-24-rydev-service-update.md#2026-11-29-0115-现场升级)。
