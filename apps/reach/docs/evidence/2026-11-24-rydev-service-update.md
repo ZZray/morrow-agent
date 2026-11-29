@@ -283,3 +283,13 @@ RyDev（`CAN00`）通过官方 OSS 链接完整下载 Windows x64 Worker + Agent
 设备状态自身报告仍配对 Ray，节点 ID `716322c7-de35-4a4a-8c7d-d28b6087870a`、安装 ID `00daffa8-c621-492e-9901-2a83ae539a20`、epoch `1`，状态为 `connected`，最近设备侧心跳为 08:47:49。更新器 08:44:54 的 `last-check.json` 仍记录 `all_sources_unavailable`，Gitee 发行附件 HTTP 404。Reach MCP 返回 401，Ray 服务器的 SSH 连接被关闭，浏览器状态接口连续超时，因此本次未从平台端独立核验心跳。两次用 PowerShell 解析状态 JSON 的尝试失败，改由本机解析原始输出后获得上述设备侧状态。
 
 此前远程启动 0.1.12 安装器被自动审批以 `blocked by policy` 拒绝；用户再次授权不能解除工具策略，未通过其他方式启动该安装器。真实引导安装、0.1.13 自动升级、服务重启后的版本及安装回执仍待验证。
+
+### 2026-11-29 RyDev 站点自动升级实测
+
+用户在 CAN00 本机运行了 0.1.12 安装器。09:01:16 的安装回执为 `validationPassed=true`、`automatic=false`，事务为 `committed`；`RYReach` 以 LocalSystem 运行，PID 从 `11384` 变为 `6120`，实际 Worker SHA-256 `6783359d34518cb9b311bc88d0c73caae614c5371d92f7f807a1fb21d0f0e9cd` 与 Git 制品一致。安装 ID `00daffa8-c621-492e-9901-2a83ae539a20`、节点 ID `716322c7-de35-4a4a-8c7d-d28b6087870a` 和 epoch `1` 保留。
+
+0.1.12 按自身周期从绑定站点 `https://bigrayzhang.cn/reach` 查询更新，通过 `bound-site` 下载 0.1.13。首次尝试 ID 为 `3dcdf5c6-b495-403f-9fb6-91f0d4506004`；候选指向 Git 提交 `5a4f1895fbeca5b57cedefafbf095da441034511`，二次确认 `verified`。设备上的安装器为 25,267,200 字节，实际 SHA-256 `b08ce64eec7336ded578007e4019a4957b6ca49479dc2651b4e323b7bdbf8fef` 与发行清单一致。更新器记录 `installer_started`，安装器 PID 为 `20228`。
+
+安装事务于 09:02:42 进入 `stopping`，随后记录 `rolled_back`；安装器已退出，退出码未获取。原始安装日志为 `installation failed: Install failed and previous program restored: Error: Reach connection failed; original receipts retained`。回滚后服务仍为 0.1.12、PID `6120`，最新安装回执仍为 0.1.12；设备自身报告连接 Ray，09:03:49 有心跳。首次尝试的只读摘要保存在本机 `outputs/rydev-site-autoupdate-20261129/first-attempt-observed.json`。
+
+结合事务阶段和 `5a4f189` 源码，失败发生在旧服务停止前的维护检查：服务需向绑定站点请求 `/api/v1/node/pending` 并核对待处理操作。客户端将请求发送失败转换成上述通用错误，因此现有日志不能区分 DNS、连接、TLS 或超时等底层原因。首次自动升级失败，0.1.13 的实际安装和重启后回执尚未通过；更新器会按自身周期继续检查，不能把 `installer_started` 当作升级成功。
