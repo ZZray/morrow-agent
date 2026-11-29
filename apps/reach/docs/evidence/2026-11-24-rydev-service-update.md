@@ -301,3 +301,17 @@ RyDev（`CAN00`）通过官方 OSS 链接完整下载 Windows x64 Worker + Agent
 第三次自然检查于 09:14:08 开始，完成 Ray 本站下载和二次确认；设备实际安装器摘要仍为 `b08ce64eec7336ded578007e4019a4957b6ca49479dc2651b4e323b7bdbf8fef`。09:15:31 的安装回执为 0.1.13、`automatic=true`、`validationPassed=true`，事务为 `committed`。服务 PID 由 `6120` 变为 `29840`，运行 Worker SHA-256 `a533ece25a5ee75a2925576894f59fd084159b2192ed3da6ce2f160a9b4ce949` 和已安装 Agent SHA-256 `44e91b90a2b0cd358748a54e9d455def8b5563bc4ea0e7ea15015eefbb6dd0a7` 均与 Git 制品回执一致。
 
 设备的 installation ID、node ID 和 epoch `1` 均未变化。Ray 账本于 09:16:35 收到该节点的 0.1.13 心跳，状态为 `connected`。两次失败与第三次成功的原始尝试均保留；第三次只读摘要在本机 `outputs/rydev-site-autoupdate-20261129/third-attempt-observed.json`。本次结果证明 RyDev 经 Ray 自动完成了 0.1.12 到 0.1.13 的升级，不消除前两次失败及其底层原因未明的事实。
+
+### 2026-11-29 0.1.14 现场升级
+
+两站发布 Git 提交 `6bab7a808a2afd374d9e0a0f676083ea0867ef18` 构建的 0.1.14。Ray 从本站提供文件，nmrkit 使用 OSS；两站服务账号可读取新清单，公网健康检查均返回 200。nmrkit 从 OSS 完整回读安装器、签名清单与签名，Ray 将相同文件保存到本站目录，摘要与本机构建一致。
+
+RyDev 首次自然检查于 09:46:11.911 开始，选中 Ray 的 0.1.14，安装器 SHA-256 为 `31089f4bc3bdf13deaa0b82c8838374e083686bae9a4b94bc2d4d966a36175f4`。约 96 秒后回执为 `all_sources_unavailable`、`error decoding response body`；没有启动安装器，服务仍运行 0.1.13。该次下载由旧版 0.1.13 更新器执行，90 秒下载总时限与耗时接近，但现有错误不能区分超时和传输中断。脱敏摘要保存在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-first-attempt-observed.json`。
+
+第二次自然检查于 09:52:47.566 开始，约 5 秒后记录 `all_sources_unavailable`、`Reach update discovery failed`；未选中候选，也未启动安装器。旧版 API 的连接时限为 5 秒，但该错误同样没有保留底层异常，不能据此断定原因。随后从 RyDev 解析 Ray 域名并请求健康接口，返回 HTTP 200、耗时 130 毫秒；这说明该时刻的健康请求可达，不代表此前的认证更新请求正常。服务仍为 0.1.13、PID `29840`。脱敏摘要保存在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-second-check-observed.json`。
+
+另一次只读诊断使用设备原有身份，从 RyDev 的 SSH 登录用户进程请求 Ray 的同一安装包接口。响应为 HTTP 200，完整读取 25,280,000 字节，SHA-256 与发行包一致，耗时 63.079 秒。随后核对发现该登录用户的 Python 请求使用本机代理，而 LocalSystem 的系统代理配置为直连；该诊断没有启动安装器，不能替代 Worker 的下载回执。脱敏结果保存在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-authenticated-download-probe.json`。
+
+第三次和第四次自然检查分别于 09:57:52.597 和 10:02:57.628 开始，均在约 5 秒后记录 `Reach update discovery failed`；服务保持 0.1.13。之后在同一设备显式禁用代理的只读 Python 测试中，Ray 健康接口和认证更新查询均返回 HTTP 200，分别耗时 1.140 秒和 78 毫秒。10:03 Ray 活动账本仍显示该节点 connected 并有新心跳。不同时间和客户端的成功不能解释旧服务的查询失败，也不能仅凭代理配置差异断定根因。
+
+随后同一只读诊断禁用代理，完整读取 Ray 的 0.1.14 安装包，得到 25,280,000 字节、正确的 SHA-256，耗时 110.204 秒。0.1.13 的下载总时限为 90 秒，类似速度下无法完成下载；该对照支持调整时限，但不能独立证明首次失败就是超时。诊断使用 Python 而不是服务的 reqwest 客户端，且未触发安装；脱敏结果在本机 `outputs/rydev-site-autoupdate-20261129/0.1.14-direct-download-probe.json`。

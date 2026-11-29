@@ -129,3 +129,11 @@ Ray 和 nmrkit 的下载清单均已切换到 `0.1.10`，共用上述 OSS 地址
 用户随后要求更新所有线上端。18:53（Asia/Taipei），nmrkit 与 Ray 的正式清单分别切到 0.1.13；两站以服务身份读取的版本、大小和摘要一致。nmrkit 返回 OSS 地址，Ray 返回本站的浏览器与设备下载接口。RyDev 使用原设备身份请求 Ray 更新接口并完整读取本站安装包，两个请求均为 HTTP 200，字节数和 SHA-256 与发行包一致。这是设备认证与下载链路验证，不是更新器自行安装。浏览器自动化入口超时，登录后的下载页本轮未验证。
 
 GitHub 主仓 [checks](https://github.com/ZZray/morrow-agent/actions/runs/46136827291) 的 Rust Clippy 在 Morrow Core 的既有代码报错，退出码 101；[变更前基线](https://github.com/ZZray/morrow-agent/actions/runs/46120536122)已有相同的 `fetch_update` 弃用和 Clippy 报错。本次未修改该 Core 或将 CI 失败记为通过。
+
+## 2026-11-29 Windows Worker + Agent 0.1.14
+
+`reach-worker-agent-v0.1.14` 在 GitHub 和 Gitee 均解析到提交 `6bab7a808a2afd374d9e0a0f676083ea0867ef18`。Windows 安装器从该标签的 Git 归档构建，包含 5 项载荷，大小为 25,280,000 字节，SHA-256 为 `31089f4bc3bdf13deaa0b82c8838374e083686bae9a4b94bc2d4d966a36175f4`。发行清单的 Ed25519 签名通过校验；EXE 未加 Windows Authenticode 签名。
+
+nmrkit 的下载和设备更新地址使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.14/Reach-Worker-Agent-Setup-x64.exe)，已完整回读安装器、清单和签名并核对摘要。Ray 将同样三个文件保存在自身服务器，`reach` 服务账号实际读取安装包的摘要一致。两站正式清单均保留旧发行条目，服务账号可读取，公网健康检查返回 200；原清单分别备份在各站 `/root/reach-site-0.1.14-6bab7a8/`。
+
+本机同一提交的 Rust 测试 47 项和 Worker 维护流程回归 5 项通过。精确暂存树的两次 QBuild 均在 600M 节点设置沙箱权限时失败，未开始编译；本机测试不替代该结果。RyDev 的 0.1.14 自动升级尚未通过，四次检查和直连测速见[设备验收记录](2026-11-24-rydev-service-update.md#2026-11-29-0114-现场升级)。
