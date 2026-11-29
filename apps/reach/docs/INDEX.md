@@ -2,7 +2,9 @@
 
 作者：Ray Zhang（Ray）。
 
-当前阶段：Reach 已于 2026-11-13 迁入 Morrow Agent 的 `apps/reach/`，见[最新交接](handoffs/2026-11-13-morrow-subproject.md)。2026-11-14 按用户后续授权修复独立复验发现的问题，当前连接与常驻回归 8/8 通过，已构建含离线 OpenSSH 的 Node-only 候选。RyDev 0.1.2 已实测安装、网页配对上线、原命令回执和 SCM 崩溃恢复。双源更新验收暂停，公网 NAT 和生产部署待验，见[RyDev 证据](evidence/2026-11-24-rydev-service-update.md)。基础验收仍为 0/52、Desk 为 0/5；LabSlot 延期。
+当前阶段：Reach 已迁入 Morrow Agent 的 `apps/reach/`，见[迁入交接](handoffs/2026-11-13-morrow-subproject.md)。2026-11-29，Ray 和 nmrkit 已发布从 Git 构建的 Windows Worker + Agent 0.1.15；RyDev 已通过 Ray 从 0.1.14 自动升级到 0.1.15，安装回执、原配对和双端心跳已核对，见[RyDev 验收记录](evidence/2026-11-24-rydev-service-update.md)。此前更新查询间歇失败的原因仍待查明；nmrkit 设备侧自动升级和公网 IPv6 直连仍待实测。
+
+2026-11-14 的独立复验曾完成连接与常驻回归 8/8，并在 RyDev 0.1.2 验证安装、网页配对、命令回执和 SCM 崩溃恢复。原 Gitee 双源更新验收随后由绑定站点更新方案替代；文档中原有基础验收 0/52、Desk 0/5 的状态需按当前清单另行核对。LabSlot 集成仍按用户要求延期。
 
 ## 已有文档
 

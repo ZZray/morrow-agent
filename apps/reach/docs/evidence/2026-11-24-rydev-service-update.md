@@ -327,3 +327,7 @@ RyDev 首次自然检查于 09:46:11.911 开始，选中 Ray 的 0.1.14，安装
 10:20:29.691 安装回执为 `automatic=true`、`validationPassed=true`，事务 `committed`。服务 PID 由 `30388` 变为 `12024`，实际 Worker 和 Agent 的摘要均与 0.1.15 制品一致，原 installation ID、node ID 和 epoch `1` 保留。Ray 于 10:20:31.734 收到 0.1.15 心跳，设备侧于 10:21:29.549 记录心跳。独立核验摘要在本机 `outputs/rydev-site-autoupdate-20261129/0.1.15-attempt-8b222eaa-verified.json`。
 
 此次完整检查耗时 52.726 秒，没有在现场触发超过旧版 90 秒的下载，也未观察到维护查询重试；相关慢速、超时和重试分支由本机测试覆盖。此前更新发现阶段的三次通用失败原因仍未确认。
+
+### 2026-11-29 阶段收尾复核
+
+11:22 只读复核时，RyDev 的 0.1.15 服务仍为 `Running`、PID `12024`，安装回执保持 `automatic=true`、`validationPassed=true`，事务为 `committed`。11:21:11.164 的例行更新检查返回 `current`；Ray 账本中该节点的 0.1.15 心跳为 11:21:33.439，状态为 `connected`、epoch `1`。这次复核确认该时刻服务和检查正常，不代表此前间歇失败的原因已消除。
