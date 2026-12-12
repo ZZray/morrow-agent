@@ -40,9 +40,45 @@ export interface QueueAssignment {
 }
 type SkillTarget = { roots: LibraryRoots; scope: SkillScope; name: string };
 type SessionTarget = { session: string; cwd: string };
+/** Context is the Host's original user message, separate from model-supplied search terms. */
+type MemoryTarget = { state_dir: string; personal_dir?: string; context?: string };
+export interface MemorySource {
+  source: 'user_note' | 'agent_knowledge';
+  path: string;
+  sha256: string;
+  status: 'personal' | 'draft' | 'observed';
+}
+export interface MemoryConflict {
+  subject: string;
+  field: string;
+  paths: string[];
+}
+export interface MemoryLesson {
+  condition: string;
+  action: string;
+  /** Each task is a digest, never the underlying dialogue or tool transcript. */
+  sources: Array<{ path: string; sha256: string; task: string }>;
+}
+export interface MemorySearchResult {
+  query: string;
+  hits: Array<MemorySource & { title: string; snippet: string; lesson?: MemoryLesson; supporting_tasks?: number }>;
+  conflicts?: MemoryConflict[];
+  count: number;
+  partial: boolean;
+  unavailable: number;
+  untrusted: true;
+}
+export interface MemoryReadResult extends MemorySource {
+  content: string;
+  totalBytes: number;
+  truncated: boolean;
+  untrusted: true;
+}
 export type ManagementRequest = { id?: string } & (
   | { operation: 'provenance_query'; scopes: EvidenceScope[]; query: ProvenanceQuery }
   | { operation: 'resolve_roots'; state_dir: string; cwd: string; global?: string }
+  | ({ operation: 'memory_search'; query: string; limit?: number } & MemoryTarget)
+  | ({ operation: 'memory_read'; path: string } & MemoryTarget)
   | { operation: 'skill_catalog'; roots: LibraryRoots; offset?: number; limit?: number }
   | ({ operation: 'skill_verification' } & SkillTarget)
   | ({ operation: 'skill_read'; path?: string; offset?: number; max_bytes?: number } & SkillTarget)
@@ -73,6 +109,7 @@ export interface ManagementOptions {
   env?: Record<string, string>;
 }
 export class ManagementError extends Error {
+  constructor(message: string, delivery?: 'not_started' | 'validated' | 'unknown');
   delivery: 'not_started' | 'validated' | 'unknown';
 }
 export function sendManagement<T = unknown>(options: ManagementOptions): Promise<T>;

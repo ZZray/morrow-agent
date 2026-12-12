@@ -161,6 +161,19 @@ enum Request {
         cwd: PathBuf,
         global: Option<PathBuf>,
     },
+    MemorySearch {
+        state_dir: PathBuf,
+        personal_dir: Option<String>,
+        context: Option<String>,
+        query: String,
+        limit: Option<usize>,
+    },
+    MemoryRead {
+        state_dir: PathBuf,
+        personal_dir: Option<String>,
+        context: Option<String>,
+        path: String,
+    },
     SkillCatalog {
         roots: host::LibraryRoots,
         #[serde(default)]
@@ -330,6 +343,25 @@ fn apply(request: Request, command_id: &str) -> Result<Value> {
                 absolute(path)?;
             }
             Ok(serde_json::to_value(host::resolve_roots(&state_dir, &cwd, global.as_deref())?)?)
+        }
+        Request::MemorySearch { state_dir, personal_dir, context, query, limit } => {
+            absolute(&state_dir)?;
+            Ok(serde_json::to_value(host::memory_search(
+                &state_dir,
+                personal_dir.as_deref(),
+                context.as_deref(),
+                &query,
+                limit.unwrap_or(8),
+            )?)?)
+        }
+        Request::MemoryRead { state_dir, personal_dir, context, path } => {
+            absolute(&state_dir)?;
+            Ok(serde_json::to_value(host::memory_read(
+                &state_dir,
+                personal_dir.as_deref(),
+                context.as_deref(),
+                &path,
+            )?)?)
         }
         Request::SkillCatalog { roots: library, offset, limit } => {
             roots(&library)?;
@@ -848,6 +880,28 @@ fn held_session_inspect<R: std::io::BufRead + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_management_binds_the_environment_and_never_opens_a_session() {
+        let state = std::env::temp_dir().join(morrow_agent_harness::core::fresh_id());
+        let call = |request: Value| {
+            let frame = json!({"kind":"manage","version":1,"id":"recall-test","request":request});
+            let reply = response(frame.to_string().as_bytes()).unwrap();
+            serde_json::from_slice::<Value>(&reply).unwrap()
+        };
+        let empty = call(json!({"operation":"memory_search","state_dir":state,"query":"中文"}));
+        assert_eq!(empty["value"]["hits"], json!([]));
+        assert_eq!(empty["value"]["untrusted"], true);
+        for request in [
+            json!({"operation":"memory_search","state_dir":".","query":"x"}),
+            json!({"operation":"memory_search","state_dir":state,"query":"x","limit":21}),
+            json!({"operation":"memory_read","state_dir":state,"path":"../session.json"}),
+            json!({"operation":"memory_read","state_dir":state,"personal_dir":"..","path":"INDEX.md"}),
+        ] {
+            assert_eq!(call(request)["ok"], false);
+        }
+        assert!(!state.exists());
+    }
 
     #[test]
     fn rejects_version_unknown_duplicate_and_malformed_management_fields() {

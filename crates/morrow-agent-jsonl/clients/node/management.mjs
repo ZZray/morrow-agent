@@ -60,6 +60,10 @@ export async function sendManagement({ binary, binaryArgs = [], request, timeout
   const bytes = Buffer.from(`${JSON.stringify({ kind: 'manage', version: 1, id, request: operation })}\n`);
   if (bytes.length > FRAME_BYTES) throw new ManagementError('management frame exceeds protocol bound', 'not_started');
   const childEnv = {};
+  // Host-only configuration. Never accept a model directory from a tool request.
+  if (request.operation === 'memory_search' && process.env.MORROW_RECALL_MODEL_DIR) {
+    childEnv.MORROW_RECALL_MODEL_DIR = process.env.MORROW_RECALL_MODEL_DIR;
+  }
   for (const key of Object.keys(env)) {
     if (!ENVIRONMENT_KEYS.includes(key) || typeof env[key] !== 'string') throw new ManagementError('unsupported management environment override', 'not_started');
   }

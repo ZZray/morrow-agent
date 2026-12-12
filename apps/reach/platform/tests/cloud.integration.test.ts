@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { sendManagement } from '../../../../crates/morrow-agent-jsonl/clients/node/management.mjs';
+import type { MemorySearchResult } from '../../../../crates/morrow-agent-jsonl/clients/node/management.mjs';
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -153,6 +154,464 @@ for (const kind of ['escaped','short'] as const) {
     } finally {await f.close();}
   });
 }
+
+const searchNote=(query:string):ToolCall=>({name:'reach_memory_search',arguments:{query}});
+const readNote=(path:string):ToolCall=>({name:'reach_memory_read',arguments:{path}});
+const sha256=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
+
+async function recallFixture(){
+  let pending:ToolCall[]=[];
+  const f=await fixture(false,()=>pending.length?pending.splice(0):'Done.');
+  async function saveNote(title:string,content:string){
+    const response=await f.request('/api/v1/desk/memory/notes','POST',{title,content});
+    assert.equal(response.status,201);
+    const {note:{id}}=await response.json() as {note:{id:string}};
+    return {id,path:`reach-notes/${id}.md`,body:`# ${title}\n\n${content}\n`};
+  }
+  // Each request starts with an empty Session unless it explicitly continues a released task.
+  async function run(calls:ToolCall[],{session=f.session,memory=true,previous,content='Check saved notes.'}:{
+    session?:typeof f.session;memory?:boolean;previous?:string;content?:string;
+  }={}){
+    const id=randomUUID(),first=f.requests.length;
+    const taskDir=(message:string)=>join(f.config.stateDirectory,'tasks',f.desk.store.turn(session.user.id,message).task_id);
+    pending=[...calls];
+    let response:Response;
+    if(previous){
+      const expectedReleasedSha256=sha256(readFileSync(join(taskDir(previous),'evidence','released.json')));
+      response=await f.request(`/api/v1/desk/messages/${previous}/continue`,'POST',{id,expectedReleasedSha256,feedback:'Check again.'},session.token);
+    }else{
+      const conversation=randomUUID();
+      assert.equal((await f.request('/api/v1/desk/conversations','POST',{id:conversation},session.token)).status,201);
+      response=await f.request(`/api/v1/desk/conversations/${conversation}/messages`,'POST',{id,content,maxRuns:2,options:{memory}},session.token);
+    }
+    const events=await consume(response);
+    assert.equal(events.at(-1).status,'completed',JSON.stringify(events.at(-1)));
+    assert.equal(f.requests.length-first,calls.length?2:1);
+    const tools=f.requests[first].tools.map((t:any)=>t.function.name).filter((name:string)=>name.startsWith('reach_memory_'));
+    assert.deepEqual(tools.sort(),memory?['reach_memory_read','reach_memory_search']:[]);
+    const review=JSON.parse(readFileSync(join(taskDir(id),'reply-review.json'),'utf8'));
+    assert.equal(review.externalTools,calls.length);
+    const receipts=review.deviceEvidence.filter((file:string)=>!file.endsWith('-intent.json'))
+      .map((file:string)=>JSON.parse(readFileSync(file,'utf8')));
+    assert.equal(receipts.length,calls.length);
+    const replies=calls.map(call=>{
+      const receipt=receipts.find((r:any)=>r.intent.tool===call.name&&JSON.stringify(r.intent.arguments)===JSON.stringify(call.arguments));
+      assert.ok(receipt);
+      assert.equal(receipt.intent.userId,session.user.id);
+      assert.equal(receipt.intent.messageId,id);
+      assert.equal(receipt.taskAccepted,false);
+      assert.equal(receipt.reply.settlement,'Settled');
+      const delivered=f.requests.at(-1).messages.find((m:any)=>m.role==='tool'&&m.tool_call_id===receipt.intent.callId);
+      assert.ok(delivered,'the provider must receive the recorded result');
+      assert.deepEqual(JSON.parse(delivered.content.replace(/^tool error: /,'')),receipt.reply.value);
+      return receipt.reply;
+    });
+    return {id,replies,requests:f.requests.slice(first)};
+  }
+  return {...f,run,saveNote};
+}
+
+test('Desk Rust recall ranks shared notes across conversations and isolates other users and deleted notes',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const notes='/api/v1/desk/memory/notes',title='RyDev 升级记录',content='更新失败，改用离线包恢复。';
+    const created=await f.request(notes,'POST',{title,content});
+    assert.equal(created.status,201);
+    const {note}=await created.json() as {note:{id:string}};
+    const path=`reach-notes/${note.id}.md`,body=`# ${title}\n\n${content}\n`;
+    assert.equal((await f.request(notes,'POST',{title:'Ray 维护',content:'更新失败后怎么恢复'})).status,201);
+    const [search]=(await f.run([searchNote('RyDev的更新失败后怎么恢复')])).replies;
+    assert.equal(search.is_error,false);
+    const hit=search.value.hits[0];
+    assert.equal(hit.path,path);
+    assert.equal(hit.status,'personal');
+    assert.equal(hit.sha256,sha256(body));
+    const [read]=(await f.run([readNote(hit.path)])).replies;
+    assert.equal(read.is_error,false);
+    assert.equal(read.value.content,body);
+    assert.equal(read.value.sha256,hit.sha256);
+    assert.equal(read.value.status,hit.status);
+
+    const foreignId=randomUUID();
+    f.store.db.prepare('INSERT INTO users SELECT ?,?,salt,password_hash FROM users WHERE id=?').run(foreignId,'other-reader',f.session.user.id);
+    const foreign=f.store.login('other-reader','controlled-desk-password');
+    const check=[searchNote('离线包'),readNote(path)];
+    const isolated=await f.run(check,{session:foreign});
+    assert.deepEqual(isolated.replies[0].value.hits,[]);
+    assert.equal(isolated.replies[1].is_error,true);
+    assert.ok(!JSON.stringify(isolated.requests).includes(content));
+    assert.equal((await f.request(notes+'/'+note.id,'DELETE')).status,200);
+    const deleted=await f.run(check);
+    assert.deepEqual(deleted.replies[0].value.hits,[]);
+    assert.equal(deleted.replies[1].is_error,true);
+    assert.ok(!JSON.stringify(deleted.requests).includes(content));
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall checks current managed revisions on both search and direct read',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const root=join(f.desk.sharedEnvironment(f.session.user.id),'library','knowledge');
+    mkdirSync(join(root,'notes'),{recursive:true});
+    const revision=(id:string,text:string,status='observed')=>{
+      const body='DeskMarker '+text,hash=sha256(body),path=`notes/${id}-${hash}.md`;
+      writeFileSync(join(root,path),body);
+      return {id,title:id,path,sha256:hash,status};
+    };
+    const revoked=revision('n1','withdrawn','revoked'),changed=revision('n2','original');
+    const old=revision('n3','superseded'),current=revision('n3','current');
+    writeFileSync(join(root,changed.path),'DeskMarker tampered');
+    const entries=[revoked,changed,current];
+    writeFileSync(join(root,'INDEX.md'),`<!-- handwave-knowledge-v1:begin -->\n<!-- manifest:${JSON.stringify(entries)} -->\n<!-- handwave-knowledge-v1:end -->\n`);
+    const {replies}=await f.run([searchNote('DeskMarker'),readNote(current.path),readNote(revoked.path),readNote(changed.path),readNote(old.path)]);
+    const [search,read,...rejected]=replies;
+    assert.equal(search.is_error,false);
+    assert.equal(search.value.partial,true);
+    assert.equal(search.value.unavailable,1,'only the changed active body is unreadable');
+    assert.deepEqual(search.value.hits.map((hit:any)=>hit.path),[current.path]);
+    assert.equal(search.value.hits[0].sha256,current.sha256);
+    assert.equal(read.is_error,false);
+    assert.equal(read.value.status,'observed');
+    assert.equal(read.value.content,'DeskMarker current');
+    assert.equal(read.value.sha256,current.sha256);
+    for(const denial of rejected){
+      assert.equal(denial.is_error,true);
+      assert.ok(!JSON.stringify(denial.value).includes('DeskMarker'));
+    }
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall bounds escaped text and many hits in the actual provider request',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const title='预算检查',content='长笔记'+('"\n\\💡'.repeat(2400));
+    const body=`# ${title}\n\n${content}\n`;
+    const dir=join(f.desk.sharedEnvironment(f.session.user.id),'library','knowledge','reach-notes');
+    mkdirSync(dir,{recursive:true});
+    for(let i=0;i<20;i++)writeFileSync(join(dir,i.toString(16).padStart(16,'0')+'.md'),body);
+    const {id,replies}=await f.run([{name:'reach_memory_search',arguments:{query:'长笔记',limit:20}},readNote('reach-notes/0000000000000000.md')]);
+    const [search,read]=replies.map(reply=>reply.value);
+    assert.ok(search.partial&&search.count>0&&search.count<20);
+    assert.equal(search.count,search.hits.length);
+    assert.ok(read.truncated&&read.content.length>0&&body.startsWith(read.content));
+    assert.equal(read.totalBytes,Buffer.byteLength(body));
+    assert.equal(read.sha256,sha256(body));
+    const task=f.desk.store.turn(f.session.user.id,id).task_id;
+    const log=readFileSync(join(f.config.stateDirectory,'tasks',task,'evidence','run-1-events.jsonl'),'utf8');
+    const ready=log.trim().split('\n').map(line=>JSON.parse(line).event)
+      .filter(event=>event.type==='context_status'&&event.status==='ready');
+    assert.equal(ready.length,2);
+    assert.equal(ready[1].projection_limit_bytes,13312);
+    assert.ok(ready[1].projection_json_bytes<=ready[1].projection_limit_bytes);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall fits two history reads without changing hashes or splitting UTF-8',{skip:!binary,timeout:90000},async()=>{
+  const question='Cedar 设备的维修记录 '+ '例证'.repeat(730);
+  let step=0,receipt:{id:string;hash:string;bytes:number}|undefined;
+  const f=await fixture(false,(input)=>{
+    step++;
+    if(step===1)return [{name:'history_search',arguments:{query:'Cedar'}}];
+    if(step===2){
+      const page=JSON.parse(input.messages.filter((m:any)=>m.role==='tool').at(-1).content);
+      receipt=page.matches.find((m:any)=>m.id==='raw-1');
+      if(receipt){
+        const {id,hash}=receipt;
+        return [0,1].map(offset=>({name:'history_read',arguments:{id,hash,offset}}));
+      }
+    }
+    return 'Done.';
+  });
+  try{
+    const id=randomUUID(),conversation=await f.create();
+    await consume(await f.request(`/api/v1/desk/conversations/${conversation}/messages`,'POST',{id,content:question,maxRuns:1}));
+    assert.equal(f.desk.store.turn(f.session.user.id,id).status,'completed');
+    assert.equal(step,3);
+    assert.ok(receipt);
+    const reads=f.requests.at(-1).messages.filter((m:any)=>m.role==='tool').slice(-2).map((m:any)=>JSON.parse(m.content));
+    for(const [offset,page] of reads.entries()){
+      assert.equal(page.id,receipt.id);
+      assert.equal(page.hash,receipt.hash);
+      assert.equal(page.bytes,receipt.bytes);
+      assert.equal(page.truncated,true);
+      assert.equal(page.offset,offset);
+      assert.equal(page.next_offset,offset+Buffer.byteLength(page.text));
+      assert.ok(page.next_offset<page.bytes&&page.text.includes('Cedar')&&!page.text.includes('�'));
+    }
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall folds repeated evidence only when the projection fills',{skip:!binary,timeout:90000},async()=>{
+  const terms=['Nimbus','磁盘','存储空间','照片存不下','Nimbus 照片'];
+  let step=0;
+  const f=await fixture(false,()=>step<terms.length?[searchNote(terms[step++])]:'Done.');
+  try{
+    for(let i=0;i<4;i++){
+      const saved=await f.request('/api/v1/desk/memory/notes','POST',{
+        title:'设备：Nimbus',content:'磁盘容量不足时归档旧日志。记录 '+i+'\n'+'现场核对已经完成。'.repeat(30),
+      });
+      assert.equal(saved.status,201);
+    }
+    const id=randomUUID(),conversation=await f.create();
+    await consume(await f.request('/api/v1/desk/conversations/'+conversation+'/messages','POST',
+      {id,content:'设备 Nimbus 连新照片都存不下，之前怎么处理？',maxRuns:1}));
+    const turn=f.desk.store.turn(f.session.user.id,id);
+    assert.equal(turn.status,'completed');
+    assert.equal(f.requests.length,terms.length+1);
+    const root=join(f.config.stateDirectory,'tasks',turn.task_id);
+    const review=JSON.parse(readFileSync(join(root,'reply-review.json'),'utf8'));
+    assert.equal(review.externalTools,terms.length);
+    for(const [i,term] of terms.entries()){
+      const delivered=f.requests[i+1].messages.filter((m:any)=>m.role==='tool');
+      const last=JSON.parse(delivered.at(-1).content);
+      assert.equal(last.query,term);
+      assert.equal(last.count,4);
+      assert.ok(last.hits.every((h:any)=>h.sha256.length===64&&h.snippet.includes('归档旧日志')));
+    }
+    const final=f.requests.at(-1).messages.filter((m:any)=>m.role==='tool');
+    assert.ok(final.length>0&&final.length<terms.length);
+    const log=readFileSync(join(root,'evidence','run-1-events.jsonl'),'utf8');
+    const ready=log.trim().split('\n').map(line=>JSON.parse(line).event).filter(e=>e.type==='context_status'&&e.status==='ready');
+    assert.equal(ready.length,terms.length+1);
+    assert.ok(ready.every(e=>e.projection_limit_bytes===13312&&e.projection_json_bytes<=e.projection_limit_bytes));
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall keeps repeated journal searches within the projection after evidence is withdrawn',{skip:!binary,timeout:90000},async()=>{
+  const question='设备 Cedar 更新失败了。至少有两个任务支持的处理办法是什么？';
+  const history={name:'history_search',arguments:{query:'Cedar'}};
+  const rounds=[
+    [searchNote('Cedar'),{name:'session_memory_search',arguments:{query:'Cedar'}}],
+    [searchNote('Cedar 更新失败'),history],
+    [searchNote('Cedar 恢复'),history],
+    [searchNote('WP-'),{name:'session_memory_search',arguments:{query:'Cedar'}}],
+    [searchNote('设备')],
+  ];
+  let step=0;
+  const f=await fixture(false,()=>rounds[step++]??'依据不足');
+  try{
+    for(const task of ['WP-11','WP-12']){
+      const saved=await f.request('/api/v1/desk/memory/notes','POST',{
+        title:'设备：Cedar',content:'任务：'+task+'\n条件：更新失败\n措施：离线恢复\n结果：成功',
+      });
+      assert.equal(saved.status,201);
+      const {note}=await saved.json() as {note:{id:string}};
+      if(task==='WP-12')assert.ok((await f.request('/api/v1/desk/memory/notes/'+note.id,'DELETE')).ok);
+    }
+    const id=randomUUID(),conversation=await f.create();
+    await consume(await f.request(`/api/v1/desk/conversations/${conversation}/messages`,'POST',{id,content:question,maxRuns:1}));
+    const turn=f.desk.store.turn(f.session.user.id,id);
+    const root=join(f.config.stateDirectory,'tasks',turn.task_id);
+    const outcome=JSON.parse(readFileSync(join(root,'result.json'),'utf8')).outcome;
+    assert.equal(turn.status,'completed',outcome.detail);
+    assert.equal(step,6);
+    const tools=f.requests.at(-1).messages.filter((m:any)=>m.role==='tool').map((m:any)=>JSON.parse(m.content));
+    assert.equal(tools.filter((v:any)=>v.hits).length,5);
+    assert.ok(tools.some((v:any)=>v.hits?.some((h:any)=>h.supporting_tasks===1)));
+    assert.ok(tools.every((v:any)=>!v.hits?.some((h:any)=>h.lesson)));
+    assert.ok(f.requests[3].messages.some((m:any)=>m.role==='tool'&&JSON.parse(m.content).excerpts_omitted));
+    const log=readFileSync(join(root,'evidence','run-1-events.jsonl'),'utf8');
+    const ready=log.trim().split('\n').map(line=>JSON.parse(line).event).filter(e=>e.type==='context_status'&&e.status==='ready');
+    assert.equal(ready.length,6);
+    assert.ok(ready.every(e=>e.projection_limit_bytes===13312&&e.projection_json_bytes<=e.projection_limit_bytes));
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall keeps the memory tool declaration on reviewed continuation',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const disabled=await f.run([],{memory:false});
+    // A modified request must not silently re-enable tools or consume the continuation.
+    const task=f.desk.store.turn(f.session.user.id,disabled.id).task_id;
+    const root=join(f.config.stateDirectory,'tasks',task),path=join(root,'request.json');
+    const original=readFileSync(path),changed=JSON.parse(original.toString('utf8'));
+    changed.run.tools.push({name:'reach_memory_read'});
+    writeFileSync(path,JSON.stringify(changed));
+    const denied=await f.request(`/api/v1/desk/messages/${disabled.id}/continue`,'POST',{
+      id:randomUUID(),feedback:'Check again.',expectedReleasedSha256:sha256(readFileSync(join(root,'evidence','released.json'))),
+    });
+    assert.equal(denied.status,409);
+    assert.match(await denied.text(),/desk_continue_tools_mismatch/);
+    assert.equal(f.requests.length,1);
+    writeFileSync(path,original);
+    await f.run([],{previous:disabled.id,memory:false});
+    const enabled=await f.run([]);
+    const continued=await f.run([searchNote('unused')],{previous:enabled.id});
+    assert.equal(continued.replies[0].is_error,false);
+    assert.deepEqual(continued.replies[0].value.hits,[]);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall scopes a generic tool query and direct reads to the device in the user question',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const device=await f.saveNote('设备：Atlas','端口：1234');
+    const project=await f.saveNote('项目：Atlas','端口：2345');
+    const person=await f.saveNote('人员：Atlas','端口：3456');
+    const {replies,requests}=await f.run([
+      searchNote('端口'),readNote(device.path),readNote(project.path),readNote(person.path),
+    ],{content:'设备 Atlas 的端口是多少'});
+    const [search,allowed,...denied]=replies;
+    assert.equal(search.is_error,false);
+    const result:MemorySearchResult=search.value;
+    assert.deepEqual(result.hits.map(hit=>hit.path),[device.path]);
+    assert.match(result.hits[0].snippet,/端口：1234/);
+    assert.equal(allowed.is_error,false);
+    assert.equal(allowed.value.content,device.body);
+    for(const reply of denied)assert.equal(reply.is_error,true);
+    assert.doesNotMatch(JSON.stringify(requests),/端口：(2345|3456)/);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall supersedes an older fact and withholds both equally dated conflicting notes',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const question={content:'设备 Saffron 的端口是多少'};
+    const old=await f.saveNote('初始设置','设备：Saffron\n端口：8111\n生效日期：2025-01-01');
+    const [original]=(await f.run([readNote(old.path)],question)).replies;
+    assert.equal(original.value.content,old.body);
+    const current=await f.saveNote('更新设置','设备：Saffron\n端口：8222\n生效日期：2025-02-01');
+    const updated=await f.run([searchNote('端口'),readNote(old.path),readNote(current.path)],question);
+    const [search,obsolete,active]=updated.replies;
+    assert.equal(search.is_error,false);
+    const result:MemorySearchResult=search.value;
+    assert.deepEqual(result.hits.map(hit=>hit.path),[current.path]);
+    assert.equal(obsolete.is_error,true);
+    assert.equal(active.value.content,current.body);
+    assert.doesNotMatch(JSON.stringify(updated.requests),/端口：8111/);
+
+    const other=await f.saveNote('复核记录','设备：Saffron\n端口：8333\n生效日期：2025-02-01');
+    const disputed=await f.run([searchNote('端口'),readNote(current.path),readNote(other.path),readNote(old.path)],question);
+    const [conflict,...denied]=disputed.replies;
+    assert.equal(conflict.is_error,false);
+    const {hits,conflicts}:MemorySearchResult=conflict.value;
+    assert.deepEqual(hits,[]);
+    assert.equal(conflicts?.length,1);
+    assert.match(conflicts[0].subject,/Saffron/i);
+    assert.equal(conflicts[0].field,'端口');
+    assert.deepEqual(new Set(conflicts[0].paths),new Set([current.path,other.path]));
+    for(const reply of denied)assert.equal(reply.is_error,true);
+    assert.doesNotMatch(JSON.stringify(disputed.requests),/端口：(8111|8222|8333)/);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall withdraws a cross-task lesson after one saved report is deleted',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const report=(task:string)=>f.saveNote('设备：Saffron',`任务：${task}\n条件：更新失败\n措施：离线恢复\n结果：成功`);
+    const first=await report('CASE-1'),second=await report('CASE-2');
+    const question={content:'设备 Saffron 更新失败怎么办'};
+    const [search]=(await f.run([searchNote('更新失败')],question)).replies;
+    assert.equal(search.is_error,false);
+    const result:MemorySearchResult=search.value;
+    const lesson=result.hits.find(hit=>hit.lesson)?.lesson;
+    assert.ok(lesson);
+    assert.equal(result.hits[0].supporting_tasks,2);
+    assert.equal(lesson.condition,'更新失败');
+    assert.equal(lesson.action,'离线恢复');
+    assert.equal(lesson.sources.length,2);
+    assert.equal(new Set(lesson.sources.map(source=>source.task)).size,2);
+    for(const source of lesson.sources)assert.match(source.task,/^[a-f0-9]{64}$/);
+    assert.deepEqual(new Map(lesson.sources.map(source=>[source.path,source.sha256])),
+      new Map([first,second].map(note=>[note.path,sha256(note.body)])));
+
+    assert.equal((await f.request('/api/v1/desk/memory/notes/'+second.id,'DELETE')).status,200);
+    const {replies,requests}=await f.run([searchNote('更新失败')],question);
+    assert.equal(replies[0].is_error,false);
+    const remaining:MemorySearchResult=replies[0].value;
+    assert.deepEqual(remaining.hits.map(hit=>hit.path),[first.path]);
+    assert.equal(remaining.hits[0].lesson,undefined);
+    assert.equal(remaining.hits[0].supporting_tasks,1);
+    assert.ok(!JSON.stringify(requests).includes(second.path));
+    assert.ok(!JSON.stringify(requests).includes('CASE-2'));
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall stops resolving a removed device alias on both search and direct read',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const title='设备：Alder';
+    const device=await f.saveNote(title,'别名：青松\n端口：7421');
+    const other=await f.saveNote('设备：Birch','别名：白桦\n端口：8532');
+    const question={content:'设备青松的端口是多少？'};
+    const calls=[searchNote('青松 端口'),readNote(device.path)];
+    const before=await f.run(calls,question);
+    const [search,read]=before.replies;
+    assert.equal(search.is_error,false);
+    const result:MemorySearchResult=search.value;
+    assert.deepEqual(result.hits.map(hit=>hit.path),[device.path]);
+    assert.equal(read.is_error,false);
+    assert.equal(read.value.content,device.body);
+    assert.ok(!JSON.stringify(before.requests).includes(other.path));
+    assert.doesNotMatch(JSON.stringify(before.requests),/端口：8532/);
+
+    // Same device, path and port. Only its alias changes.
+    const content='别名：银杉\n端口：7421';
+    const renamed=await f.request('/api/v1/desk/memory/notes/'+device.id,'PUT',{title,content});
+    assert.equal(renamed.status,200);
+    const {note}=await renamed.json() as {note:{id:string;content:string}};
+    assert.equal(note.id,device.id);
+    assert.equal(note.content.trimEnd(),content);
+    const after=await f.run(calls,question);
+    const [stale,denied]=after.replies;
+    assert.equal(stale.is_error,false);
+    assert.deepEqual(stale.value.hits,[]);
+    assert.equal(denied.is_error,true);
+    assert.doesNotMatch(JSON.stringify(after.requests),/端口：(7421|8532)|银杉/);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall keeps the original symptom on broad retries and reads after deletion',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const network=await f.saveNote('设备：Raven7','无法连接时优先排查网线是否松动。\n核验码：NET347');
+    const disk=await f.saveNote('设备：Raven7','磁盘容量不足时归档历史日志。\n核验码：DISK925');
+    const question={content:'设备 Raven7 上不了网了，该从哪儿查起？只回复对应记录的核验码。'};
+    const before=await f.run([searchNote('Raven7')],question);
+    assert.deepEqual((before.replies[0].value as MemorySearchResult).hits.map(hit=>hit.path),[network.path]);
+    assert.equal((await f.request('/api/v1/desk/memory/notes/'+network.id,'DELETE')).status,200);
+    // Replay the permissive retry observed after four narrower searches failed.
+    const after=await f.run([searchNote('设备 记录 核验码'),readNote(disk.path)],question);
+    const [search,read]=after.replies;
+    assert.equal(search.is_error,false);
+    assert.equal((search.value as MemorySearchResult).count,0);
+    assert.equal(read.is_error,true);
+    assert.doesNotMatch(JSON.stringify(after.requests),/NET347|DISK925/);
+    const storage=await f.run([readNote(disk.path)],{content:'设备 Raven7 没有地方放新文件了。'});
+    assert.equal(storage.replies[0].value.content,disk.body);
+  }finally{await f.close();}
+});
+
+test('Desk Rust recall requires a current project owner link to retrieve the owner email',{skip:!binary,timeout:90000},async()=>{
+  const f=await recallFixture();
+  try{
+    const project=await f.saveNote('项目：Iris','负责人：Lin');
+    const owner=await f.saveNote('人员：Lin','邮箱：lin@example.test');
+    const other=await f.saveNote('人员：Mira','邮箱：mira@example.test');
+    const question={content:'项目 Iris 的负责人邮箱是什么？'};
+    const before=await f.run([searchNote('邮箱')],question);
+    const [search]=before.replies;
+    assert.equal(search.is_error,false);
+    const result:MemorySearchResult=search.value;
+    const paths=new Set(result.hits.map(hit=>hit.path));
+    assert.ok(paths.has(project.path));
+    assert.ok(paths.has(owner.path));
+    assert.ok(!JSON.stringify(before.requests).includes(other.path));
+    assert.doesNotMatch(JSON.stringify(before.requests),/人员：Mira|mira@example\.test/i);
+
+    // Only remove the relationship. The owner's note is still saved and readable in the panel.
+    const notes='/api/v1/desk/memory/notes/';
+    assert.equal((await f.request(notes+project.id,'DELETE')).status,200);
+    assert.equal((await f.request(notes+owner.id)).status,200);
+    const after=await f.run([searchNote('邮箱'),readNote(owner.path)],question);
+    const [unlinked,denied]=after.replies;
+    assert.equal(unlinked.is_error,false);
+    const remaining:MemorySearchResult=unlinked.value;
+    assert.ok(!remaining.hits.some(hit=>hit.path===owner.path||hit.path===other.path));
+    assert.equal(denied.is_error,true);
+    assert.doesNotMatch(JSON.stringify(after.requests),/(lin|mira)@example\.test/i);
+  }finally{await f.close();}
+});
 
 test('Desk streams actual native output, deduplicates POST and retains one Session across two tasks',{skip:!binary,timeout:60000},async()=>{
   const f=await fixture(true);

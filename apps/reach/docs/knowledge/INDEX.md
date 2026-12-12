@@ -6,6 +6,7 @@
 
 | 条目 | 内容 | 来源与状态 |
 |---|---|---|
+| [Morrow 跨对话记忆与 Hindsight 评估](product-decisions.md#desk-memory-recall-20261212) | 口语别名、三跳关系、日常偏好、历史时点、经验与反例和上下文预算 | 2026-12-12，Desk 本地环回、CAS 真实模型验证，首版另测 RyDev 侧车，未部署 |
 | [Worker 从绑定站点更新](product-decisions.md#site-worker-updates-20261128) | 设备向绑定站点查询更新，nmrkit 使用阿里云，Ray 由本站提供安装包 | 2026-11-29 两站已发布 0.1.15；RyDev 经 Ray 自动升级至 0.1.15 |
 | [Git 提交与站点发布流程](reach-release-workflow.md) | 双端源码与标签、Git 构建签名、两站发布及设备回执 | 2026-11-29；Windows Worker + Agent 实施顺序与验证边界 |
 | [操作记录搜索聚焦、分页与 7 天滚动清理](product-decisions.md#operations-search-pagination-cleanup-20261128) | 修复 `.find` 聚焦竖线与窄屏折行、真服务端 `20/50` 分页、去小字备注右键删除、4 范围物理清理与默认 7 天自动滚动保留 | 2026-11-28 用户确认；124/124 单测通过，4bbc977 已同步并双端部署（Ray 733752、nmrkit 956058） |

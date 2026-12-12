@@ -533,7 +533,20 @@ Host 先通过 `queue_enqueue` 保存 Trigger、Mandate 和 Assignment，再在�
 
 ## Host 管理入口
 
-每个管理进程接收一帧 `{"kind":"manage","version":1,"id":"请求 ID","request":{...}}`。`request.operation` 选择方法库、上下文、Goal 或持久队列操作。管理请求沿用 256 KiB 帧限制，重复字段、未知字段和不匹配的版本会被拒绝。Node 入口为 `@ry/morrow-agent/management` 的 `sendManagement`。
+每个管理进程接收一帧 `{"kind":"manage","version":1,"id":"请求 ID","request":{...}}`。`request.operation` 选择方法库、环境记忆、上下文、Goal 或持久队列操作。管理请求沿用 256 KiB 帧限制，重复字段、未知字段和不匹配的版本会被拒绝。Node 入口为 `@ry/morrow-agent/management` 的 `sendManagement`。
+
+环境记忆操作共用 Host 选定的绝对路径 `state_dir`，只读其 `library/knowledge` 下当前清单中可复用的受管知识。传入单层目录名 `personal_dir` 时，另查该目录下文件名为 16 位小写十六进制数的 Markdown 笔记。Reach 指定 `reach-notes`。这两个目录参数均由 Host 绑定。操作不打开 Session，不创建索引。
+
+- `memory_search` 接受 `query`（去除首尾空白后 1–200 个字符）及可选 `limit`（默认 8，范围 1–20）。返回 `query/hits/count/partial/unavailable/untrusted`。每条命中含 `title/snippet/source/status/path/sha256`，摘录最多 480 字节。`count` 是实际返回的条数。扫描未完成、存在无法校验的候选或响应预算不足时 `partial=true`，`unavailable` 统计无法读取或校验的候选数。正常取前 K 条本身不置位。
+- 指定 `context` 时，个人笔记可按原问题中的人物关系、场合或 `截至YYYY-MM-DD`（UTC 整日）取证。`query` 只能在该范围内检索。历史问题要求来源有明确日期，已撤销、过期或被更正的记录不可借此恢复。关系与属性分开保存时要求同时返回两份依据，预算无法容纳则不返回半条链。若成功案例有当前有效的同范围反例，反例优先于成功案例。
+- 别名解析和跨记录查询使用宿主原问题约束。关联查询最多跟随三条有来源的关系，`hits` 按路径顺序列出原始笔记。返回条数或字节预算容不下整条路径时，返回空 `hits` 和 `partial=true`。`memory_read` 重新核验当前关系。可选的 `MORROW_RECALL_MODEL_DIR` 由宿主进程为搜索配置，工具参数不能指定模型或路径。见[语义检索与配置](../../../docs/design/memory-recall.md#desk-semantic-20261212)。
+- `memory_read` 接受相对路径 `path`，重新核对当前文件。返回 `source/status/path/sha256/content/totalBytes/truncated/untrusted`。`sha256` 和 `totalBytes` 指完整原文。`truncated=true` 时仅返回开头一段，按 UTF-8 字符边界裁剪。已撤销、被替换、哈希不符及越界的路径均返回错误。
+
+两种操作可附加由 Host 指定的 `context`（原问题，最多 32,000 个字符）。Reach 对搜索和直读传入同一个问题，模型不能通过工具参数改写它。实体范围、错误码和当前有效版本先于关键词排序生效。省略时仍检查来源和事实有效性，搜索仅依据 `query` 判断意图。
+
+搜索另可返回 `conflicts`（至多 3 组，每组含 `subject/field/paths`），不返回争议值。成功记录的 `supporting_tasks` 为同一范围、条件和做法下去重后的支持任务数。只有一项支持时也可返回这个数字，但不生成 `lesson`。建议含 `condition/action/sources`，附两到三份来源，每份含 `task/path/sha256`，`task` 是去重用的任务摘要。扫描不全或存在反例时不生成计数和建议。读取不可见记录会失败。
+
+两种操作的 `value` 按 JSON 文本嵌入字符串后最多 4096 字节。来源为 `user_note/personal` 或 `agent_knowledge` 下的 `draft`、`observed`，`untrusted` 恒为 true。详见[环境记忆与会话记忆的范围](../../../docs/design/memory-recall.md)和[事实与经验规则](../../../docs/design/memory-recall.md#facts-and-lessons)。
 
 `skill_catalog` 接受 `roots`、可选 `offset` 和 `limit`。默认 offset 为 0，limit 为 32，可配置范围为 1–64。管理目录按 scope/name 排序，返回 `skills`、`offset`、`next_offset`、`total_candidates`、`partial` 和 `issues`。`next_offset` 为 null 时已到末页，`partial` 表示来源读取错误，详情位于 `issues`。单页结果预算为 128 KiB，每个库最多枚举 8192 个有效名称。Host 应连续读取后续页，并向用户展示来源错误。
 

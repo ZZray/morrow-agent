@@ -1195,6 +1195,18 @@ pub async fn execute(
     cancellation: CancellationToken,
     events: mpsc::Sender<Value>,
 ) -> Result<RunResult> {
+    execute_in_task(request, cancellation, events, None).await
+}
+
+/// A reviewed continuation keeps the original Host Task even when its Run changes.
+/// Hosts without a durable identity cannot supply cross-task corroboration.
+pub async fn execute_in_task(
+    request: RunRequest,
+    cancellation: CancellationToken,
+    events: mpsc::Sender<Value>,
+    task_id: Option<&str>,
+) -> Result<RunResult> {
+    let task = task_id.filter(|id| !id.trim().is_empty()).map(|id| context_memory::hash(id.as_bytes()));
     let plan_custom_tools = custom_plan_tools(&request)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(request.max_seconds);
     if request.id.is_empty() || request.objective.trim().is_empty() || request.token.is_empty() {
@@ -2383,19 +2395,21 @@ pub async fn execute(
         check()?;
         Ok(snapshot)
     });
-    tools.extend(context_memory::tools(
+    tools.extend(context_memory::tools_in_task(
         context_store.clone(),
         context_path,
         request.id.clone(),
         request.token.clone(),
         evidence_snapshot.clone(),
+        task.clone(),
     ));
     if let Some(roots) = environment_roots.as_ref().ok().filter(|_| request.enable_local_tools).cloned() {
-        tools.extend(crate::environment_tools::tools(
+        tools.extend(crate::environment_tools::tools_in_task(
             roots,
             request.id.clone(),
             request.token.clone(),
             evidence_snapshot,
+            task,
         ));
     }
     tools.extend(request.extra_tools.iter().map(|registration| registration.tool.clone()));
@@ -2923,6 +2937,7 @@ mod tests {
         let mut store = context_memory::Store::load(&context_path, scope, &[]).unwrap();
         let reference = store.add_reference("objective", "source".into(), "r1").unwrap();
         store.memories.push(context_memory::Memory {
+            task_sha256: None,
             experience: None,
             cloud_stamp: None,
             adoption: None,

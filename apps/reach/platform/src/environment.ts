@@ -4,8 +4,9 @@
 // 首次的选择写进对话目录的 environment-path.txt，之后每次都读它，同一对话的路径不会变。
 // 并发：Morrow 对知识库与技能库写入加独占文件锁，冲突时那次工具调用返回「busy; retry later」，不会写坏数据。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { requireCondition } from '../../src/service/errors.ts';
 
 export function sharedEnvironment(stateDirectory: string, userId: string) {
   return join(stateDirectory, 'users', createHash('sha256').update(userId).digest('hex').slice(0, 32), 'environment');
@@ -13,10 +14,15 @@ export function sharedEnvironment(stateDirectory: string, userId: string) {
 
 export function chooseEnvironment(conversationDirectory: string, shared: string) {
   const choice = join(conversationDirectory, 'environment-path.txt');
-  if (existsSync(choice)) { const recorded = readFileSync(choice, 'utf8').trim(); if (recorded) return recorded; }
-  const legacy = existsSync(join(conversationDirectory, 'session.json')) || existsSync(join(conversationDirectory, 'environment'));
-  const path = legacy ? join(conversationDirectory, 'environment') : shared;
+  const isolated = join(conversationDirectory, 'environment');
+  if (existsSync(choice)) {
+    const recorded = lstatSync(choice).isFile() && readFileSync(choice, 'utf8').trim();
+    requireCondition(recorded === shared || recorded === isolated, 409, 'desk_environment_mismatch', '原对话环境与当前用户或会话不符');
+    return recorded;
+  }
+  const legacy = existsSync(join(conversationDirectory, 'session.json')) || existsSync(isolated);
+  const path = legacy ? isolated : shared;
   mkdirSync(path, { recursive: true }); mkdirSync(conversationDirectory, { recursive: true });
-  writeFileSync(choice, path + '\n');
+  writeFileSync(choice, path + '\n', { flag: 'wx' });
   return path;
 }

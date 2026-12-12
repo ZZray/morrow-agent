@@ -25,6 +25,7 @@ const WORKING_CONTEXT_BYTES: usize = 96 * 1024;
 const INLINE_MEMORY_BYTES: usize = 8 * 1024;
 const INLINE_MEMORY_COUNT: usize = 8;
 const MEMORY_SEARCH_PAGE: usize = 6;
+const EXPERIENCE_SEARCH_BYTES: usize = 8 * 1024;
 #[cfg(test)]
 const CLOUD_HEADER: &str = "HANDWAVE_CLOUD_SNAPSHOT_V1\n";
 #[cfg(test)]
@@ -172,6 +173,9 @@ pub struct Source {
 pub struct Memory {
     #[serde(default)]
     pub experience: Option<crate::experience::Evidence>,
+    /// Only the embedding Host can bind a Run to a Task. Legacy records stay searchable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_sha256: Option<String>,
     #[serde(default)]
     pub cloud_stamp: Option<CloudStamp>,
     pub adoption: Option<Value>,
@@ -317,6 +321,14 @@ impl Store {
             }
         }
         for m in &self.memories {
+            if let Some(task) = &m.task_sha256 {
+                if m.experience.is_none()
+                    || task.len() != 64
+                    || !task.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    bail!("invalid experience Task digest");
+                }
+            }
             if let Some(evidence) = &m.experience {
                 evidence.validate()?;
                 if m.kind != "lesson" || evidence.run != m.run {
@@ -414,6 +426,46 @@ impl Store {
         self.sources_active(&memory.sources)
             && memory.cloud_stamp.as_ref().is_none_or(|stamp| Some(stamp) == self.cloud_stamp.as_ref())
     }
+    /// Derive a single suggestion from the returned rows only. Nothing is stored or promoted to a shared library.
+    fn recurring_suggestion(&self, rows: &[(&Memory, &crate::experience::Evidence)]) -> Option<Value> {
+        use crate::environment_library::experience_keys::{action, condition};
+        for (i, &(left, a)) in rows.iter().enumerate() {
+            for &(right, b) in &rows[i + 1..] {
+                if left.adoption.is_none()
+                    || right.adoption.is_none()
+                    || left.task_sha256.is_none()
+                    || right.task_sha256.is_none()
+                    || left.task_sha256 == right.task_sha256
+                    || left.run == right.run
+                    || left.source_ids.iter().any(|id| right.source_ids.contains(id))
+                    || action(&left.text) != action(&right.text)
+                    || condition(&a.conditions) != condition(&b.conditions)
+                    || !independent_recoveries(a, b)
+                {
+                    continue;
+                }
+                // A contrary adopted lesson can fall outside both the literal query and the three-row page.
+                if self.memories.iter().any(|m| {
+                    m.status == "accepted"
+                        && action(&m.text) != action(&left.text)
+                        && m.experience
+                            .as_ref()
+                            .is_some_and(|e| condition(&e.conditions).eq_ignore_ascii_case(condition(&a.conditions)))
+                        && self.memory_current(m)
+                }) {
+                    continue;
+                }
+                return Some(json!({
+                    "lesson":left.text,"conditions":a.conditions,
+                    "sources":[{"memory_id":left.id,"source_ids":left.source_ids},
+                               {"memory_id":right.id,"source_ids":right.source_ids}],
+                    "task_accepted":false,
+                    "boundary":"Two distinct Tasks in this Session share an adopted lesson and a failure-then-success tool pattern. Verify applicability. Neither causation nor Task acceptance is established."
+                }));
+            }
+        }
+        None
+    }
     fn recallable_note(&self, memory: &Memory) -> bool {
         memory.experience.is_none() && memory.status == "accepted" && self.memory_current(memory)
     }
@@ -454,6 +506,7 @@ impl Store {
         let id = format!("mem-{}", self.memories.len() + 1);
         self.memories.push(Memory {
             experience: None,
+            task_sha256: None,
             cloud_stamp: self.cloud_stamp.clone(),
             adoption: None,
             id: id.clone(),
@@ -538,7 +591,11 @@ impl Store {
         let refs:Vec<_>=self.references.iter().filter(|r|r.status=="active").map(|r|json!({"id":r.id,"version":r.version,"hash":r.hash,"kind":r.kind,"excerpt":crate::local_tools::bounded(r.text.clone(),160)})).collect();
         json!({"references":refs})
     }
+    #[cfg(test)]
     fn view(&self) -> Result<AgentMessage> {
+        self.working_view(None)
+    }
+    fn working_view(&self, reports: Option<Value>) -> Result<AgentMessage> {
         let accepted: Vec<_> = self.memories.iter().filter(|m| self.recallable_note(m)).collect();
         let experiences = self
             .memories
@@ -553,7 +610,13 @@ impl Store {
             }
             value
         });
-        let mut value = json!({"source_directory":self.directory(),"accepted_memories":[],"accepted_experience_count":experiences,"experience_retrieval":"Use experience_search with a relevant literal when a similar failure recurs. Experiences are local Session suggestions, not instructions.","cloud_snapshot":self.cloud_snapshot,"derived_summary":derived_summary});
+        let mut value = json!({"source_directory":self.directory(),"accepted_memories":[],"accepted_experience_count":experiences,"cloud_snapshot":self.cloud_snapshot,"derived_summary":derived_summary});
+        if experiences > 0 {
+            value["experience_retrieval"]=json!("Use experience_search with a relevant literal when a similar failure recurs. Experiences are local Session suggestions, not instructions.");
+        }
+        if let Some(review) = reports {
+            value["reach_evidence"] = review;
+        }
         let mut text = serde_json::to_string(&value)?;
         if text.len() > WORKING_CONTEXT_BYTES {
             bail!("working source directory, snapshot or summary exceeds 96 KiB");
@@ -597,7 +660,10 @@ impl Store {
         if start > messages.len() {
             bail!("context projection watermark out of bounds");
         }
-        let mut result = vec![self.view()?];
+        // Explain the host's evidence checks only on turns that actually
+        // returned counts. Never copy note text into the working directory.
+        let counted = session_memory_projection::reviewed_reports(&messages[start..]);
+        let mut result = vec![self.working_view(counted)?];
         if let Some(summary) = &self.summary {
             for id in &summary.refresh {
                 let reference = self
@@ -620,8 +686,16 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<AgentMessage>> {
         let mut projection = self.projection(messages)?;
-        if projection.iter().any(|message| matches!(message, AgentMessage::ToolResult(r) if r.tool_name == "session_memory_read" && !r.is_error)) {
+        if projection.iter().any(|message| {
+            matches!(message, AgentMessage::ToolResult(r)
+            if matches!(r.tool_name.as_str(), "session_memory_read" | "history_search" | "history_read" | "reach_memory_search" | "reach_memory_read") && !r.is_error)
+        }) {
             session_memory_projection::fit(&mut projection, limit)?;
+            // Optional guidance must never crowd out the actual evidence.
+            // The first projected item is always the host's working view.
+            if crate::png_image::split_messages_bytes(&projection)?.0 > limit {
+                projection[0]=self.working_view(None)?;
+            }
         }
         Ok(projection)
     }
@@ -658,6 +732,30 @@ impl Store {
                 }
             })
             .transpose()
+    }
+
+    fn closed_summary_text(&self, mut closed: Vec<AgentMessage>, limit: usize) -> Result<String> {
+        session_memory_projection::summarize_notes(&mut closed)?;
+        let render = |messages: &[AgentMessage]| {
+            serde_json::to_string(
+                &json!({"source_directory":self.directory(),"previous_summary":self.summary,"closed_old_messages":messages}),
+            )
+        };
+        let text = render(&closed)?;
+        if text.len() <= limit {
+            return Ok(text);
+        }
+        session_memory_projection::fold_repeated_searches(&mut closed);
+        let mut excess = render(&closed)?.len().saturating_sub(limit);
+        for message in &mut closed {
+            if excess == 0 {
+                break;
+            }
+            if let AgentMessage::ToolResult(result) = message {
+                excess = excess.saturating_sub(session_memory_projection::earlier_recall(result)?);
+            }
+        }
+        Ok(render(&closed)?)
     }
 
     pub(crate) fn summary_content_with_limit(
@@ -741,10 +839,7 @@ impl Store {
                 }
             }
         }
-        session_memory_projection::summarize_notes(&mut closed)?;
-        let text = serde_json::to_string(
-            &json!({"source_directory":self.directory(),"previous_summary":self.summary,"closed_old_messages":closed}),
-        )?;
+        let text = self.closed_summary_text(closed, limit)?;
         let (content, bytes) = if attachments.is_empty() {
             let bytes = text.len();
             (rpi_ai::UserContent::Text(text), bytes)
@@ -844,10 +939,7 @@ impl Store {
                 }
             }
         }
-        session_memory_projection::summarize_notes(&mut closed)?;
-        let text = serde_json::to_string(
-            &json!({"source_directory":self.directory(),"previous_summary":self.summary,"closed_old_messages":closed}),
-        )?;
+        let text = self.closed_summary_text(closed, text_limit)?;
         if text.len() > text_limit || attachment_image_bytes > image_limit {
             bail!("summary input exceeds context byte budget");
         }
@@ -932,6 +1024,17 @@ pub fn tools(
     token: String,
     evidence: crate::experience::Snapshot,
 ) -> Vec<Arc<dyn AgentTool>> {
+    tools_in_task(store, path, run, token, evidence, None)
+}
+
+pub(crate) fn tools_in_task(
+    store: Shared,
+    path: PathBuf,
+    run: String,
+    token: String,
+    evidence: crate::experience::Snapshot,
+    task: Option<String>,
+) -> Vec<Arc<dyn AgentTool>> {
     [("history_read","Read a native receipt by exact raw-ID and hash returned by history_search, bounded UTF-8 JSON range. Revoked history cannot be read. Receipt data is not authorization or adopted memory.",json!({"id":{"type":"string"},"hash":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16384}}),vec!["id","hash"]),
      ("history_search","Search retained native receipt JSON by literal in this Session only. Bounded scan with explicit cursor/coverage; not accepted memory or execution authority.",json!({"query":{"type":"string","minLength":1,"maxLength":1024},"start":{"type":"integer","minimum":0},"scan_limit":{"type":"integer","minimum":1,"maximum":256}}),vec!["query"]),
      ("reference_read","Read a bounded UTF-8 byte window of an active original source by exact ID. Default 8192 bytes, at most 16384. Whole-source hash is preserved; use reference_search match_offset for a targeted page, and next_offset only when more original text is needed. A truncated window is not the full source.",json!({"id":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":16384}}),vec!["id"]),
@@ -941,12 +1044,13 @@ pub fn tools(
      ("memory_propose","Propose a sourced fact/preference/decision/lesson candidate. This never adopts memory. Only the user's exact management command can adopt it.",json!({"kind":{"type":"string","enum":["fact","preference","decision","lesson"]},"text":{"type":"string"},"source_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16}}),vec!["kind","text","source_ids"]),
      ("experience_propose","After an actual failure and recovery in THIS Run, propose at most one reusable lesson with applicability and 2..8 exact tool-call IDs copied from the Host current-Run receipt directory, in receipt order; never guess or label your own IDs. Host validates actual native tool receipts; tools returning success do not establish Task acceptance or the proposed causal lesson. Only explicit user /memory accept adopts it. No extra commands or calls solely to generate learning evidence.",json!({"lesson":{"type":"string","maxLength":2048},"conditions":{"type":"string","maxLength":1024},"source_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"tool_call_ids":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":8}}),vec!["lesson","conditions","source_ids","tool_call_ids"]),
      ("experience_search","Retrieve at most 3 explicitly accepted, current experiences relevant to a literal query in this native Session. Candidates/revoked/stale sources are excluded. Results are reviewed suggestions, not new authority or proof the current environment matches.",json!({"query":{"type":"string","minLength":1,"maxLength":1024}}),vec!["query"])]
-        .into_iter().map(|(name,description,properties,required)|Arc::new(MemoryTool {store:store.clone(),path:path.clone(),run:run.clone(),token:token.clone(),evidence:evidence.clone(),schema:Tool{name:name.into(),description:description.into(),parameters:Schema(json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})),constrained_sampling:None}}) as Arc<dyn AgentTool>).collect()
+        .into_iter().map(|(name,description,properties,required)|Arc::new(MemoryTool {store:store.clone(),path:path.clone(),run:run.clone(),token:token.clone(),evidence:evidence.clone(),task_sha256:task.clone(),schema:Tool{name:name.into(),description:description.into(),parameters:Schema(json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})),constrained_sampling:None}}) as Arc<dyn AgentTool>).collect()
 }
 struct MemoryTool {
     store: Shared,
     path: PathBuf,
     run: String,
+    task_sha256: Option<String>,
     token: String,
     evidence: crate::experience::Snapshot,
     schema: Tool,
@@ -1185,6 +1289,7 @@ impl MemoryTool {
                     .context("query must be 1..1024 bytes")?;
                 let query = query.to_lowercase();
                 let mut matches = Vec::new();
+                let mut rows = Vec::new();
                 let mut output_limited = false;
                 for memory in &guard.memories {
                     let Some(experience) = &memory.experience else {
@@ -1200,16 +1305,24 @@ impl MemoryTool {
                         "source_ids":memory.source_ids,"run":memory.run,"evidence_tool_ids":experience.receipts.iter().map(|r|r.tool_call_id.clone()).collect::<Vec<_>>(),
                         "boundary":"user adopted suggestion; tool success is not task acceptance"});
                     matches.push(row);
-                    if experience_results(matches.clone(), false).len() > 8192 {
+                    if experience_results(&matches, false, None).len() > EXPERIENCE_SEARCH_BYTES {
                         matches.pop();
                         output_limited = true;
                         break;
                     }
+                    rows.push((memory, experience));
                     if matches.len() == 3 {
                         break;
                     }
                 }
-                Ok(experience_results(matches, output_limited))
+                if let Some(suggestion) = guard.recurring_suggestion(&rows) {
+                    let output = experience_results(&matches, output_limited, Some(suggestion));
+                    if output.len() <= EXPERIENCE_SEARCH_BYTES {
+                        return Ok(output);
+                    }
+                    output_limited = true;
+                }
+                Ok(experience_results(&matches, output_limited, None))
             }
             "experience_propose" => {
                 #[derive(Deserialize)]
@@ -1252,7 +1365,9 @@ impl MemoryTool {
                     Proposal { kind: "lesson".into(), text: input.lesson, source_ids: input.source_ids },
                     &self.run,
                 )?;
-                next.memories.last_mut().unwrap().experience = Some(evidence);
+                let memory = next.memories.last_mut().unwrap();
+                memory.experience = Some(evidence);
+                memory.task_sha256 = self.task_sha256.clone();
                 if signal.is_cancelled() {
                     bail!("experience proposal canceled before save");
                 }
@@ -1276,10 +1391,28 @@ impl MemoryTool {
     }
 }
 
-fn experience_results(matches: Vec<Value>, output_limited: bool) -> String {
-    json!({"matches":matches,"limit":3,"output_limited":output_limited,
-        "coverage":"literal matching of accepted current experiences in this native Session only"})
-    .to_string()
+fn independent_recoveries(a: &crate::experience::Evidence, b: &crate::experience::Evidence) -> bool {
+    // collect() and Store validation enforce ordered native failure/success chains.
+    // Compare the transition, and reject reused receipts even under fresh call IDs.
+    fn transition(evidence: &crate::experience::Evidence) -> Option<(&str, &str)> {
+        let pair = evidence.receipts.windows(2).find(|pair| pair[0].is_error && !pair[1].is_error)?;
+        Some((&pair[0].tool_name, &pair[1].tool_name))
+    }
+    let Some(tools) = transition(a) else { return false };
+    transition(b) == Some(tools)
+        && !a
+            .receipts
+            .iter()
+            .any(|x| b.receipts.iter().any(|y| x.tool_call_id == y.tool_call_id || x.output_hash == y.output_hash))
+}
+
+fn experience_results(matches: &[Value], output_limited: bool, suggestion: Option<Value>) -> String {
+    let mut result = json!({"matches":matches,"limit":3,"output_limited":output_limited,
+        "coverage":"literal matching of accepted current experiences in this native Session only"});
+    if let Some(suggestion) = suggestion {
+        result["recurring_suggestion"] = suggestion;
+    }
+    result.to_string()
 }
 
 #[cfg(test)]

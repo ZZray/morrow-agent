@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use morrow_agent_core::{
     agent::{self, InterruptedRun},
     context_memory::{self, Store as ContextStore},
-    environment_library::{self, Roots},
+    environment_library::{self, recall, Roots},
     session_journal::Journal,
     skill_library,
 };
@@ -44,6 +44,26 @@ impl From<Roots> for LibraryRoots {
 
 pub fn resolve_roots(state_dir: &Path, cwd: &Path, global: Option<&Path>) -> Result<LibraryRoots> {
     Ok(environment_library::resolve(state_dir, cwd, global)?.into())
+}
+
+/// Recall uses only the current Host environment, never cwd, project roots or a Session journal.
+pub fn memory_search(
+    state_dir: &Path,
+    personal_dir: Option<&str>,
+    context: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Result<recall::SearchResult> {
+    recall::Bank::new(&state_dir.join("library/knowledge"), personal_dir)?.with_context(context)?.search(query, limit)
+}
+
+pub fn memory_read(
+    state_dir: &Path,
+    personal_dir: Option<&str>,
+    context: Option<&str>,
+    path: &str,
+) -> Result<recall::ReadResult> {
+    recall::Bank::new(&state_dir.join("library/knowledge"), personal_dir)?.with_context(context)?.read(path)
 }
 
 pub fn skill_catalog(roots: &LibraryRoots) -> Result<Value> {
@@ -781,6 +801,7 @@ mod tests {
         let mut context: ContextStore = serde_json::from_value(added["context"].clone()).unwrap();
         let reference = context.references[0].clone();
         context.memories.push(Memory {
+            task_sha256: None,
             experience: None,
             cloud_stamp: None,
             adoption: None,

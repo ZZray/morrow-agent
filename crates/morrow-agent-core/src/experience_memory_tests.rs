@@ -4,6 +4,7 @@ use rpi_ai::{Api, AssistantMessage, StopReason, ToolCall, ToolCallType, ToolResu
 
 const LESSON: &str = "LESSON_MARKER_choose_explicit_python_interpreter";
 const CONDITIONS: &str = "CONDITION_MARKER_multiline_python_encoding_failure";
+const EXPORT_LESSON: &str = "显式指定 UTF-8 后再导出";
 
 struct Fixture {
     root: PathBuf,
@@ -34,6 +35,7 @@ impl Fixture {
             store: self.store.clone(),
             path: self.path.clone(),
             run: "run1".into(),
+            task_sha256: None,
             token: String::new(),
             evidence: Arc::new(|| Ok(native_receipts())),
             schema: Tool {
@@ -64,6 +66,35 @@ impl Fixture {
             &self.tool("experience_search").perform(json!({"query":query}), &CancellationToken::new()).unwrap(),
         )
         .unwrap()
+    }
+
+    fn export_proposal(&self, run: &str, task: Option<&str>, report: &str, lesson: &str) -> String {
+        // Deliberately identical objective text. The Host binds Task identity, never the prompt or the model.
+        let source = self.store.lock().unwrap().add_reference("objective", "检查报表导出".into(), run).unwrap();
+        let failed = format!("failed-{run}");
+        let fixed = format!("fixed-{run}");
+        let mut messages = native_pair(&failed, "exec", json!({}), true, &format!("encoding failed for {report}"));
+        messages.extend(native_pair(&fixed, "exec", json!({}), false, &format!("verified export of {report}")));
+        let mut tool = self.tool("experience_propose");
+        tool.run = run.into();
+        tool.task_sha256 = task.map(|id| hash(id.as_bytes()));
+        tool.evidence = Arc::new(move || Ok(messages.clone()));
+        let args = json!({"lesson":lesson,"conditions":"报表导出编码失败","source_ids":[source],
+            "tool_call_ids":[failed,fixed]});
+        let result: Value = serde_json::from_str(&tool.perform(args, &CancellationToken::new()).unwrap()).unwrap();
+        result["id"].as_str().unwrap().into()
+    }
+
+    fn manage(&self, command: &str) {
+        let mut store = self.store.lock().unwrap();
+        store.command(command, "controller", 0).unwrap().unwrap();
+        store.save(&self.path).unwrap();
+    }
+
+    fn adopt_export(&self, run: &str, task: Option<&str>, report: &str, lesson: &str) -> String {
+        let id = self.export_proposal(run, task, report, lesson);
+        self.manage(&format!("/memory accept {id}"));
+        id
     }
 }
 
@@ -99,6 +130,54 @@ fn native_pair(id: &str, name: &str, arguments: Value, failed: bool, output: &st
             timestamp: 0,
         })),
     ]
+}
+
+#[tokio::test]
+async fn observed_knowledge_uses_native_task_provenance_even_on_continuations() {
+    let f = Fixture::new();
+    let roots = crate::environment_library::resolve(&f.root.join("state"), &f.root, None).unwrap();
+    crate::environment_library::initialize(&roots).unwrap();
+    let bank = crate::environment_library::recall::Bank::new(&roots.project_knowledge, None).unwrap();
+    let find = || bank.search("导出失败", 8).unwrap().hits.into_iter().filter_map(|h| h.lesson).collect::<Vec<_>>();
+    for (run, task) in [("a", "first"), ("b", "first"), ("c", "second")] {
+        let snapshot =
+            Arc::new(move || Ok(native_pair(run, "exec", json!({"cmd":"check"}), false, &format!("ok-{run}"))));
+        let tools = crate::environment_tools::tools_in_task(
+            roots.clone(),
+            run.to_owned(),
+            String::new(),
+            snapshot,
+            Some(hash(task.as_bytes())),
+        );
+        let writer = tools.iter().find(|t| t.schema().name == "knowledge_write").unwrap();
+        let args = json!({"scope":"project","id":run,"title":"项目：北斗",
+            "content":format!("任务：fake-{run}\n条件：导出失败\n措施：切换编码\n结果：成功"),
+            "evidence_ids":[run]});
+        writer.execute(run, args, CancellationToken::new(), Arc::new(|_| {})).await.unwrap();
+        if task == "first" {
+            assert!(find().is_empty(), "a second Run is not another Task")
+        }
+    }
+    let lessons = find();
+    assert_eq!(lessons.len(), 1);
+    let lesson = &lessons[0];
+    assert_eq!(lesson.action, "切换编码");
+    let mut tasks = lesson.sources.iter().map(|s| s.task.clone()).collect::<Vec<_>>();
+    tasks.sort();
+    let mut expected = vec![hash(b"first"), hash(b"second")];
+    expected.sort();
+    assert_eq!(tasks, expected);
+    let mixed = crate::environment_library::recall::Bank::new(&roots.project_knowledge, Some("personal")).unwrap();
+    let personal = roots.project_knowledge.join("personal");
+    std::fs::create_dir_all(&personal).unwrap();
+    std::fs::write(personal.join("0000000000000001.md"), "# 项目：北斗\n条件：导出失败\n措施：切换编码\n结果：未解决")
+        .unwrap();
+    let result = mixed.search("导出失败", 8).unwrap();
+    assert!(result.hits.iter().any(|hit| hit.status == "personal"));
+    assert!(result.hits.iter().all(|hit| hit.lesson.is_none()));
+    let witness = lesson.sources.iter().find(|x| x.task == hash(b"second")).unwrap();
+    std::fs::write(roots.project_knowledge.join(&witness.path), "changed").unwrap();
+    assert!(find().is_empty());
 }
 
 fn native_receipts() -> Vec<AgentMessage> {
@@ -304,6 +383,104 @@ fn legacy_json_without_experience_field_keeps_existing_memories() {
     assert!(restored.memories[0].experience.is_none());
     assert_eq!(restored.memories[0].status, "accepted");
     assert!(serde_json::to_string(&restored.projection(&[]).unwrap()).unwrap().contains("legacy sourced memory"));
+}
+
+#[test]
+fn recurring_suggestion_cites_only_adopted_distinct_tasks_in_this_session_after_restart() {
+    let f = Fixture::new();
+    let a = f.adopt_export("ra", Some("private-task-a"), "report A", EXPORT_LESSON);
+    let b = f.export_proposal("rb", Some("private-task-b"), "report B", EXPORT_LESSON);
+    assert!(f.search("UTF-8").get("recurring_suggestion").is_none());
+    f.manage(&format!("/memory accept {b}"));
+    let before = std::fs::read(&f.path).unwrap();
+    *f.store.lock().unwrap() = Store::load(&f.path, "fixture".into(), &[]).unwrap();
+    let response = f.search("UTF-8");
+    let suggestion = &response["recurring_suggestion"];
+    assert_eq!(response["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(suggestion["lesson"], EXPORT_LESSON);
+    assert_eq!(suggestion["conditions"], "报表导出编码失败");
+    assert_eq!(suggestion["task_accepted"], false);
+    assert_eq!(
+        suggestion["sources"],
+        json!([
+            {"memory_id":a,"source_ids":response["matches"][0]["source_ids"]},
+            {"memory_id":b,"source_ids":response["matches"][1]["source_ids"]}
+        ])
+    );
+    assert!(!response.to_string().contains("report A"));
+    assert!(!response.to_string().contains(&hash(b"private-task-a")));
+    assert!(!String::from_utf8_lossy(&before).contains("private-task-a"));
+    assert_eq!(std::fs::read(&f.path).unwrap(), before);
+    assert!(!serde_json::to_string(&f.store.lock().unwrap().projection(&[]).unwrap()).unwrap().contains(EXPORT_LESSON));
+    assert!(f.search("unrelated").get("recurring_suggestion").is_none());
+    assert_eq!(Fixture::new().search("UTF-8")["matches"], json!([]));
+}
+
+#[test]
+fn recurring_suggestion_rejects_continuations_legacy_runs_and_relabelled_evidence() {
+    for (task, report) in [(Some("task-a"), "B"), (None, "B"), (Some("task-b"), "A")] {
+        let f = Fixture::new();
+        f.adopt_export("ra", Some("task-a"), "A", EXPORT_LESSON);
+        f.adopt_export("rb", task, report, EXPORT_LESSON);
+        *f.store.lock().unwrap() = Store::load(&f.path, "fixture".into(), &[]).unwrap();
+        let response = f.search("UTF-8");
+        assert_eq!(response["matches"].as_array().unwrap().len(), 2);
+        assert!(response.get("recurring_suggestion").is_none());
+    }
+    let f = Fixture::new();
+    let mut forged = f.args();
+    forged["task_sha256"] = json!(hash(b"invented task"));
+    assert!(f.tool("experience_propose").perform(forged, &CancellationToken::new()).is_err());
+    assert!(f.store.lock().unwrap().memories.is_empty());
+}
+
+#[test]
+fn adopted_recurring_actions_share_only_unqualified_equivalents() {
+    let f = Fixture::new();
+    f.adopt_export("ra", Some("task-a"), "A", "离线恢复");
+    f.adopt_export("rb", Some("task-b"), "B", "离线还原");
+    assert!(f.search("离线").get("recurring_suggestion").is_some());
+    f.adopt_export("rc", Some("task-c"), "C", "禁止离线恢复");
+    assert!(f.search("离线").get("recurring_suggestion").is_none());
+}
+
+#[test]
+fn recurring_suggestion_checks_conflicts_outside_query_and_rechecks_provenance() {
+    for action in ["correct", "revoke", "memory", "cloud"] {
+        let f = Fixture::new();
+        f.store.lock().unwrap().cloud_stamp = Some(CloudStamp { device_id: "device".into(), epoch: "1".into() });
+        let id = f.adopt_export("ra", Some("task-a"), "A", EXPORT_LESSON);
+        f.adopt_export("rb", Some("task-b"), "B", EXPORT_LESSON);
+        let conflict = f.adopt_export("rc", Some("task-c"), "C", "使用本机默认编码");
+        let response = f.search("UTF-8");
+        assert_eq!(response["matches"].as_array().unwrap().len(), 2);
+        assert!(response.get("recurring_suggestion").is_none());
+        f.manage(&format!("/memory revoke {conflict}"));
+        let response = f.search("UTF-8");
+        assert!(response.get("recurring_suggestion").is_some());
+        let source = response["matches"][0]["source_ids"][0].as_str().unwrap();
+        match action {
+            "correct" => f.manage(&format!("/reference correct {source} 新的报表任务")),
+            "revoke" => f.manage(&format!("/reference revoke {source}")),
+            "memory" => f.manage(&format!("/memory revoke {id}")),
+            _ => f.store.lock().unwrap().sync_cloud(None, 0),
+        }
+        assert!(f.search("UTF-8").get("recurring_suggestion").is_none());
+    }
+}
+
+#[test]
+fn recurring_suggestion_never_displaces_results_or_overflows_escaped_json_budget() {
+    let f = Fixture::new();
+    let lesson = format!("{EXPORT_LESSON}{}", "\"".repeat(1650));
+    f.adopt_export("ra", Some("task-a"), "A", &lesson);
+    f.adopt_export("rb", Some("task-b"), "B", &lesson);
+    let output = f.tool("experience_search").perform(json!({"query":"UTF-8"}), &CancellationToken::new()).unwrap();
+    assert!(output.len() <= 8192);
+    let response: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(response["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(response["output_limited"], true);
+    assert!(response.get("recurring_suggestion").is_none());
 }
 
 #[test]

@@ -53,6 +53,7 @@ impl Fixture {
             store: self.store.clone(),
             path: self.path.clone(),
             run: "recall-run".into(),
+            task_sha256: None,
             token: String::new(),
             evidence: Arc::new(|| panic!("reading notes needs no native Run evidence")),
             schema: Tool {

@@ -29,6 +29,16 @@ pub fn catalog(roots: &Roots) -> Value {
 }
 
 pub fn tools(roots: Roots, run: String, grant: String, snapshot: Snapshot) -> Vec<Arc<dyn AgentTool>> {
+    tools_in_task(roots, run, grant, snapshot, None)
+}
+
+pub(crate) fn tools_in_task(
+    roots: Roots,
+    run: String,
+    grant: String,
+    snapshot: Snapshot,
+    task: Option<String>,
+) -> Vec<Arc<dyn AgentTool>> {
     let directory_grant = grant.clone();
     let current = snapshot.clone();
     let evidence_run = run.clone();
@@ -36,7 +46,15 @@ pub fn tools(roots: Roots, run: String, grant: String, snapshot: Snapshot) -> Ve
         let messages = current()?;
         crate::experience::library_evidence(&evidence_run, ids, &messages)
     });
-    let mut tools = crate::environment_library::tools(roots.clone(), run.clone(), grant.clone(), evidence.clone());
+    let original = evidence.clone();
+    let knowledge: NativeEvidence = Arc::new(move |ids| {
+        let mut value = original(ids)?;
+        if let Some(id) = &task {
+            value["task_sha256"] = json!(id);
+        }
+        Ok(value)
+    });
+    let mut tools = crate::environment_library::tools(roots.clone(), run.clone(), grant.clone(), knowledge);
     tools.extend(crate::skill_library::tools(roots.clone(), run, grant, evidence));
     for name in ["environment_catalog", "library_evidence"] {
         tools.push(Arc::new(DirectoryTool {

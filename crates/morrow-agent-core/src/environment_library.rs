@@ -16,6 +16,14 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod embeddings;
+mod entities;
+pub(crate) mod experience_keys;
+mod insights;
+mod ranking;
+pub mod recall;
+mod semantic;
+
 const FILE_CAP: usize = 128 * 1024;
 const CONTENT_CAP: usize = 32 * 1024;
 const BEGIN: &str = "<!-- handwave-knowledge-v1:begin -->";

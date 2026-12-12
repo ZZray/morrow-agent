@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, openSync, fsyncSync, closeSync, existsSync } from 'node:fs';
 import { resolve, join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { DeskContext, DeskExtension } from '../../src/service/desk-extension.ts';
 import type { DeskDevices } from '../../src/service/desk-devices.ts';
@@ -246,10 +247,11 @@ export class DeskHost implements DeskExtension {
         requireCondition(hashBytes(releasedBytes)===input.expectedReleasedSha256,409,'desk_continue_released_mismatch','原释放记录摘要不匹配，拒绝续作');
         const priorOutcome=JSON.parse(releasedBytes.toString('utf8'));
         requireCondition(priorOutcome?.last_candidate?.basis,409,'desk_continue_basis_missing','原释放候选缺少审查依据');
+        const memoryEnabled=this.continuationMemoryEnabled(turn);
         const admitted=this.store.admitContinuation(c.userId,input.id,turn.id,input.expectedReleasedSha256,input.feedback,prevEvidence,c.sessionId,this.routeHash);
         if(admitted.fresh){
           const cont=this.store.continuation(admitted.turn.id)!;
-          const active:Active={turn:admitted.turn,valid:c.sessionValid,devices:c.devices,maxRuns:cont.max_runs,memoryEnabled:true,pendingGuidance:[],owners:0,promise:Promise.resolve()};this.active.set(admitted.turn.id,active);
+          const active:Active={turn:admitted.turn,valid:c.sessionValid,devices:c.devices,maxRuns:cont.max_runs,memoryEnabled,pendingGuidance:[],owners:0,promise:Promise.resolve()};this.active.set(admitted.turn.id,active);
           this.stream(c,admitted.turn,0);
           active.promise=this.run(active).finally(()=>this.active.delete(admitted.turn.id));
         }else this.stream(c,admitted.turn,0);
@@ -311,7 +313,10 @@ export class DeskHost implements DeskExtension {
       save(join(root,'request.json'),start);
       const base=await baseline(image,start,root);
       const devices=target?new DeviceToolsHost(this.store,turn,active.devices!,root,active.valid,start.task.deadline_unix_ms):undefined;
-      const memoryHost=active.memoryEnabled?new MemoryToolsHost(envDir,turn,root):undefined;
+      // 只绑定原问题。续作沿用同一范围，附件、技能和模型改写的查询都不能替换用户意图。
+      const memoryHost=active.memoryEnabled?new MemoryToolsHost(envDir,{
+        id:turn.id,user_id:turn.user_id,task_id:nativeTaskId,run_id:turn.run_id,content:turn.content,
+      },root,{binary:image.path,deadlineUnixMs}):undefined;
       const attachmentHost=hasPngAttachment?new AttachmentToolsHost(this.attachments,turn.user_id,turnAttachments,turn,root):undefined;
       const combinedAudit=()=>{
         const dev=devices?.review(),mem=memoryHost?.review(),att=attachmentHost?.review();
@@ -321,7 +326,11 @@ export class DeskHost implements DeskExtension {
       };
       const callbacks={
         tool:async(frame:any,options:{signal:AbortSignal})=>{
-          if(isMemoryTool(frame.tool_name)){requireCondition(memoryHost,409,'desk_memory_disabled','本次消息已关闭记忆检索');return memoryHost.invoke(frame);}
+          if(isMemoryTool(frame.tool_name)){
+            requireCondition(memoryHost,409,'desk_memory_disabled','本次消息已关闭记忆检索');
+            requireCondition(!options.signal.aborted&&active.valid(),401,'session_expired','会话已停止');
+            return memoryHost.invoke(frame,options.signal);
+          }
           if(isAttachmentTool(frame.tool_name)){requireCondition(attachmentHost,409,'desk_attachment_unavailable','当前消息没有可读的 PNG 图片附件');return attachmentHost.invoke(frame);}
           requireCondition(devices,409,'desk_target_required','本次消息没有设备执行目标');return devices.invoke(frame,options);
         },
@@ -331,7 +340,11 @@ export class DeskHost implements DeskExtension {
           const reviewed=(review.artifacts as Record<string,unknown>[]).flatMap(artifact=>{
             const match=records.find(r=>r.frame.native_call_id===artifact.native_call_id&&r.frame.tool_name===artifact.tool);
             if(match&&match.reply.settlement==='Settled'&&!match.reply.is_error){
-              return [{...artifact,status:'verified',host_receipt:{receipt_id:match.reply.operation_receipt,artifact_id:artifact.artifact_id,task_id:artifact.task_id,session_id:artifact.session_id,run_id:artifact.run_id,native_call_id:artifact.native_call_id,input_sha256:artifact.input_sha256,output_sha256:artifact.output_sha256,verifier:'reach-desk-host',verifier_version:'1',verified_at:String(Date.now()),committed:true,settled:true}}];
+              // 记忆回执绝对路径有时会超过 SDK 的 256 字节标识符上限。原件路径保留在回执中。
+              const original=match.reply.operation_receipt;
+              const receiptId=isMemoryTool(artifact.tool as string)&&Buffer.byteLength(original)>256
+                ? 'memory-sha256:'+match.evidenceRef.sha256 : original;
+              return [{...artifact,status:'verified',host_receipt:{receipt_id:receiptId,artifact_id:artifact.artifact_id,task_id:artifact.task_id,session_id:artifact.session_id,run_id:artifact.run_id,native_call_id:artifact.native_call_id,input_sha256:artifact.input_sha256,output_sha256:artifact.output_sha256,verifier:'reach-desk-host',verifier_version:'1',verified_at:String(Date.now()),committed:true,settled:true}}];
             }
             if(match&&match.reply.settlement==='Unknown')return [{...artifact,status:'unknown'}];
             return [];
@@ -403,6 +416,23 @@ export class DeskHost implements DeskExtension {
       if(current.close_intent_json)this.store.failSettlement(turn.id,this.store.settlementToken(current),{delivery:'unknown',reason:'host_close_failed'});
       else this.store.transaction(()=>this.store.finish(turn.id,'unknown',this.partial(turn),'host_failed',null,true));
     }finally{clearInterval(timer);}
+  }
+  // 续作沿用原任务的工具声明。先核对 SDK 的启动回执，避免缺失或被改写的请求重新启用记忆。
+  private continuationMemoryEnabled(turn:Turn){
+    const root=join(this.config.stateDirectory,'tasks',turn.task_id);
+    const nativeTaskId=this.store.taskMeta(turn.id)?.native_task_id??turn.task_id;
+    const invalid=new ReachError(409,'desk_continue_tools_mismatch','原记忆工具声明缺失或已变化，无法续作');
+    let start,started;
+    try{
+      start=JSON.parse(readFileSync(join(root,'request.json'),'utf8'));
+      started=JSON.parse(readFileSync(join(root,'client','client-started.json'),'utf8'));
+    }catch{throw invalid;}
+    if(started?.task_id!==nativeTaskId||started.start_sha256!==digest(start)||start?.task?.task_id!==nativeTaskId||
+       start.run?.run_id!==turn.run_id||start.run.session_key!==turn.conversation_id||!Array.isArray(start.run.tools))throw invalid;
+    const declared=start.run.tools.filter((tool:{name:string})=>isMemoryTool(tool?.name));
+    if(declared.length===0)return false;
+    if(!isDeepStrictEqual(declared,memoryTools))throw invalid;
+    return true;
   }
   environmentFor(userId:string,conversation:string){return chooseEnvironment(conversation,this.sharedEnvironment(userId));}
   sharedEnvironment(userId:string){return sharedEnvironment(this.config.stateDirectory,userId);}

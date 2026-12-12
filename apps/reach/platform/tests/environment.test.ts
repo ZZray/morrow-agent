@@ -25,3 +25,16 @@ test('conversations that already ran keep their own environment', () => {
   const withLibrary = join(state, 'sessions', 'lib');mkdirSync(join(withLibrary, 'environment'), { recursive: true });
   assert.equal(chooseEnvironment(withLibrary, shared), join(withLibrary, 'environment'));
 });
+
+test('a recorded environment must belong to this user or this legacy conversation', () => {
+  const state = root(), conversation = join(state, 'sessions', 'c1');
+  const alice = sharedEnvironment(state, 'alice'), bob = sharedEnvironment(state, 'bob');
+  const choice = join(conversation, 'environment-path.txt');
+  assert.equal(chooseEnvironment(conversation, alice), alice);
+  assert.throws(() => chooseEnvironment(conversation, bob), { code: 'desk_environment_mismatch' });
+  for (const foreign of [bob, join(state, 'sessions', 'c2', 'environment'), '']) {
+    writeFileSync(choice, foreign + '\n');
+    assert.throws(() => chooseEnvironment(conversation, alice), { code: 'desk_environment_mismatch' });
+    assert.equal(readFileSync(choice, 'utf8'), foreign + '\n');
+  }
+});

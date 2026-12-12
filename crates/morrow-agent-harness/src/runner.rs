@@ -698,7 +698,11 @@ async fn run_task(
         // `join!` drains independently while execute and cancellation settle.
         // Neither the UI nor a dropped TaskHandle owns this pump.
         let (executed, observed) = tokio::join!(
-            joined(morrow_agent_core::execute(request, cancellation.clone(), sender), cancellation, deadline),
+            joined(
+                morrow_agent_core::agent::execute_in_task(request, cancellation.clone(), sender, Some(&spec.task_id)),
+                cancellation,
+                deadline,
+            ),
             drain(receiver, file, spec.task_id.clone(), run_id.clone(), cancellation, ui),
         );
         progress.outcome.observed_calls =

@@ -19,6 +19,7 @@ impl Fixture {
             store: self.store.clone(),
             path: PathBuf::new(),
             run: "run2".into(),
+            task_sha256: None,
             token: String::new(),
             evidence: Arc::new(|| Ok(Vec::new())),
             schema: Tool {
