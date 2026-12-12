@@ -331,3 +331,9 @@ RyDev 首次自然检查于 09:46:11.911 开始，选中 Ray 的 0.1.14，安装
 ### 2026-11-29 阶段收尾复核
 
 11:22 只读复核时，RyDev 的 0.1.15 服务仍为 `Running`、PID `12024`，安装回执保持 `automatic=true`、`validationPassed=true`，事务为 `committed`。11:21:11.164 的例行更新检查返回 `current`；Ray 账本中该节点的 0.1.15 心跳为 11:21:33.439，状态为 `connected`、epoch `1`。这次复核确认该时刻服务和检查正常，不代表此前间歇失败的原因已消除。
+
+## 2026-12-12 经 Ray 自动升级至 0.1.17
+
+RyDev 的 RYReach 服务原为 0.1.15，PID 12024。12:35:49（台北时间）例行检查从绑定站点 `https://bigrayzhang.cn/reach` 获取 0.1.17。设备回执 `attempt-a91d0b77-1b2a-4cca-8116-b11cc683b46a.json` 记录 `downloadMode=bound-site`、`confirmation=verified` 和安装器 PID 31080。安装器 26,877,440 字节，版本、提交和摘要与[站点发布记录](2026-11-24-nmrkit-web-pin.md)一致。未手动启动升级。
+
+`last-install-result.json` 确认 0.1.17、`automatic=true`、`validationPassed=true`，`install-journal.json` 进入 `committed`。新版服务 PID 37400，运行中。现场 bin 和 versions 两处 Worker，以及版本目录中的 Agent，按文件完整计算 SHA-256，均与本次构建回执一致。安装 ID、节点 ID 和 epoch 1 未变。Ray 已收到原节点的 0.1.17 心跳，重启后的检查返回 `current`。本轮覆盖从 0.1.15 升级和新版检查同版本，尚未验证 0.1.17 安装更高版本。

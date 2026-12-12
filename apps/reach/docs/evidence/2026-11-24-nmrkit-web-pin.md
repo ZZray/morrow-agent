@@ -143,3 +143,39 @@ nmrkit 的下载和设备更新地址使用 [OSS 安装包](https://ciqtek-updat
 `reach-worker-agent-v0.1.15` 在 GitHub 和 Gitee 均解析到同一提交 `6bab7a808a2afd374d9e0a0f676083ea0867ef18`。安装器由该标签的 Git 归档构建，包含 5 项载荷，大小为 25,280,000 字节，SHA-256 为 `7549ff7c8af2f30beb0fa8736d86cc21cef10264ce3c3ed6f8a5d2dfbcfa37dd`；发行清单通过 Ed25519 验签，EXE 未加 Windows Authenticode 签名。
 
 nmrkit 使用 [OSS 安装包](https://ciqtek-update-dev.oss-cn-hangzhou.aliyuncs.com/reach/releases/reach-worker-agent-v0.1.15/Reach-Worker-Agent-Setup-x64.exe)，Ray 使用本站文件。两站分别完整核对安装器、清单和签名，Reach 服务账号可读取本地清单与 Ray 安装包，公网健康检查均返回 200。原清单分别备份在各站 `/root/reach-site-0.1.15-6bab7a8/`；RyDev 已从 0.1.14 经 Ray 自动升级到 0.1.15，回执见[设备验收记录](2026-11-24-rydev-service-update.md#2026-11-29-0115-现场升级)。
+
+## 2026-12-12 两站上线跨对话记忆
+
+用户要求提交、推送并部署 Reach，同时更新 OSS、nmrkit 和 Ray 工作台。此次发布只包含 Morrow 记忆、Desk 接口及相应测试和文档。工作区里另一批 PIN、控制台界面和知识库改动未随包发布。
+
+GitHub 和 Gitee 上的 `reach-worker-agent-v0.1.16` 均解析到 `6637ac49e4fa94f42d360854bbdc673c8279bb71`，与通过验证的暂存树 `0b1b19cea3e3de08631ca4260160509b09a3f33d` 一致。两份 Git 归档的 SHA-256 均为 `a7f3023a4032a973f5a02fdf2ba7e6630ecee1733740045e4733ee20594ba842`。QBuild 任务 `77545bc18b224452b7ef85af84339dbe` 确认暂存树匹配，但拉取锁定的 pi-rust 依赖时连接 GitHub 超时，未完成编译。本地研发回归中，Rust 三个库共通过 391 项，忽略 3 项，记忆专项 93 项通过，Desk 环回 23 项通过。发布前另在干净暂存树上通过 20 项 Desk 单测和两组类型检查。[真实模型测试与限制](../../../../docs/design/memory-recall.md)单独记录。
+
+两站都从 `20261212-751c3b8-desk` 切到 `/opt/reach/releases/20261212-6637ac4-memory`。部署前逐项核对旧文件，保留各站的 Web、登录配置和依赖，更新 Desk 的 environment、host、memory 模块、Node 管理客户端和 Linux x64 musl 侧车。侧车 SHA-256 为 `9fd2094e47729ca02a843d7742189c031f0883e10868a6e79c59a39ba3edb6f1`。新增 systemd 配置 `reach.service.d/50-recall.conf`，将 `MORROW_RECALL_MODEL_DIR` 指向 `/opt/reach/recall-b68f4122`。两站均按设计记录核对权重和分词器全文摘要，原 service.env 保持不变。
+
+| 站点 | 备份目录 | 切换后 PID | 用户、设备、操作、操作事件 | 对话、回合、事件 |
+|---|---|---|---|---|
+| nmrkit | `/root/reach-backup-6637ac4-20261212-122112` | 3577270 | 1、3、24、420 | 4、5、388 |
+| Ray | `/root/reach-backup-6637ac4-20261212-122137` | 1156868 | 1、2、6、43 | 1、3、14 |
+
+停服务前后均无在途操作或对话，备份数据库 quick_check 通过，表中计数在切换前后相同。使用两站的 reach 账号、生产 Node 和独立测试目录，调用 MemoryToolsHost。用中文查 Maple 夜间值班，命中英文笔记，排除同设备的午餐记录和其他设备的值班记录。原文可读，删除后新调用拒读。未向生产用户对话写入测试数据。两站公网健康接口返回 200，匿名身份和发行接口均返回 401。Ray 入口返回 303，nmrkit 返回 200。健康接口报告的服务版本仍是 `0.1.0-dev.1`，服务部署以实际进程目录和文件摘要为准。
+
+### Windows 0.1.17 与两站分发
+
+`0.1.16` 标签保留，未分发。旧取件路径误取上版二进制，改用各自工作区的实际产物后，Worker 依赖审计又拦下了被撤回的 pin-project-lite 0.2.17 和 serde、serde_core、serde_derive 1.0.229。只更新 `apps/reach/Cargo.lock` 中这四项至 0.2.19 和 1.0.230。Worker 47 项测试和 10 项 Windows 维护写入测试通过。QBuild Release 任务 `18f3dc737c1a40eebd21c091ffce6d67` 编译通过，暂存树匹配。未在构建节点执行测试。
+
+GitHub 和 Gitee 上的 `reach-worker-agent-v0.1.17` 都指向 `eb82c402ae933336ff939bb69ca9d9b31ec14ab5`，树为 `9480e313b7297509c8c1f304a9c9be7cbdf8b2ff`。本机从这个标签的干净归档构建 Windows x64 静态 CRT 发行包，使用锁定依赖。Worker、安装器和 Agent 三组原有审计均通过。Morrow 父工作区仍对上述四项给出撤回警告，未改父仓锁文件。Windows Agent 单独通过与站点相同的合成笔记测试。Worker 自报 0.1.17，通道为 `bound-reach`，公钥与原发行身份一致。安装器内嵌 Agent 摘要一致，`--verify-payload` 核验 5 个文件。更新清单通过 Ed25519 验签，EXE 未加 Authenticode 签名。
+
+| 文件 | SHA-256 |
+|---|---|
+| Git 源码归档 | `b8a7d9df108c4b557fd99799f1d3764464f46ff369079360a6a0a965df40fd3f` |
+| Worker | `870a8eb04851ad06aa7871160d77808c75a5bbe75312164de594a2c7c233eb12` |
+| Windows Agent | `d714f2833ceca41f5ef2782871e085a7ec61eeda750a0d473373fb294943dd96` |
+| Reach-Worker-Agent-Setup-x64.exe，26,877,440 字节 | `68e893607e1bf6d3341bd5c0bb0ec6b67794d9e33fb785a8a9de54c6920b6f4f` |
+| reach-update.json | `f54e52982a76442811b625f51a1fc99a461b6bdd90e35151cd269e22093e2343` |
+| reach-update.sig | `8fc702789c1f8866e322445fdf9f48695a11afceb748e6368c67ed47ba5f4b35` |
+| Ray 活动清单 | `31ebe822549f743f7de4dc779eb73fca9e11499224b749be4d349ab101d5949f` |
+| nmrkit 活动清单 | `45bbfcf48ddc5d0240c0ee646f0e5452b486d97bcacca67ecab444b392a78afd` |
+
+Ray 通过本站提供 `/srv/reach-downloads/reach-worker-agent-v0.1.17/` 下的文件。nmrkit 使用 `ciqtek-update-dev/reach/releases/reach-worker-agent-v0.1.17/`。Ray 服务账号和 nmrkit 服务器分别完整回读三件套，两端大小和摘要一致。两站原清单备份为 `/root/reach-catalog-6637ac4-<站点>.json`。切换后用实际服务读取函数核对 0.1.17 排首位，原六条发行记录保留，并复跑两站 Desk 检索、读取与删除测试。
+
+RyDev 从 Ray 自动升级并通过本机回执和站点心跳复核，见[设备记录](2026-11-24-rydev-service-update.md)。12:40（台北时间），nmrkit 两台在线 Windows 设备中，一台已从 0.1.15 回报 0.1.17，另一台仍回报 0.1.15。两台设备的本机安装回执未检查，尚不能判定后者未升级的原因。
