@@ -11,30 +11,72 @@ import {randomUUID,createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
+import {AgentModelBroker} from '../../src/service/agent-model.ts';
 import {DeskHost} from '../src/host.ts';
 const binary=process.env.REACH_DESK_SIDECAR,nodeBinary=process.env.REACH_NODE_BINARY;
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 async function until<T>(read:()=>T|Promise<T>,accept:(v:T)=>boolean,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const v=await read();if(accept(v))return v;await delay(75);}throw Error('Local device condition timed out');}
-function child(args:string[]){const proc=spawn(nodeBinary!,args,{windowsHide:true,stdio:['ignore','pipe','pipe']});let output='',errors='';proc.stdout.on('data',b=>output+=b);proc.stderr.on('data',b=>errors+=b);const done=new Promise<{code:number|null;output:string;errors:string}>((resolve,reject)=>{proc.once('error',reject);proc.once('close',code=>resolve({code,output,errors}));});return {proc,done};}
+function child(args:string[],env?:NodeJS.ProcessEnv){const proc=spawn(nodeBinary!,args,{env,windowsHide:true,stdio:['ignore','pipe','pipe']});let output='',errors='';proc.stdout.on('data',b=>output+=b);proc.stderr.on('data',b=>errors+=b);const done=new Promise<{code:number|null;output:string;errors:string}>((resolve,reject)=>{proc.once('error',reject);proc.once('close',code=>resolve({code,output,errors}));});return {proc,done};}
 async function kill(c:ReturnType<typeof child>|undefined){if(c&&c.proc.exitCode===null&&c.proc.signalCode===null)c.proc.kill();if(c)await c.done;}
 type ModelReply={text?:string;tools?:{id:string;name:string;arguments:unknown}[];hold?:boolean};
-async function fixture(model:(input:any,index:number)=>ModelReply|Promise<ModelReply>){
+type ModelFixture=(input:any,index:number)=>ModelReply|Promise<ModelReply>;
+async function fixture(model:ModelFixture,onsiteModel?:ModelFixture){
   const root=resolve('work/desk-device-'+randomUUID());mkdirSync(root,{recursive:true});
-  const requests:any[]=[],provider=createServer(async(req,res)=>{try{const chunks=[];for await(const b of req)chunks.push(b);const input=JSON.parse(Buffer.concat(chunks).toString());requests.push(input);appendFileSync(join(root,'provider-requests.jsonl'),JSON.stringify(input)+'\n');const reply=await model(input,requests.length);res.writeHead(200,{'content-type':'text/event-stream'});
-    const send=(delta:any,finish:string|null=null)=>res.write('data: '+JSON.stringify({id:'local-device',model:'device-fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
+  const agentConfig=join(root,'agent-runtime.json');
+  if(onsiteModel)writeFileSync(agentConfig,JSON.stringify({sidecar:binary,sha256:createHash('sha256').update(readFileSync(binary!)).digest('hex')}));
+  const requests:any[]=[],onsiteRequests:any[]=[],provider=createServer(async(req,res)=>{try{const chunks=[];for await(const b of req)chunks.push(b);const input=JSON.parse(Buffer.concat(chunks).toString());
+    const onsite=input.model==='onsite-device-fixture';
+    const calls=onsite?onsiteRequests:requests,respond=onsite?onsiteModel!:model;
+    calls.push(input);appendFileSync(join(root,'provider-requests.jsonl'),JSON.stringify(input)+'\n');const reply=await respond(input,calls.length);res.writeHead(200,{'content-type':'text/event-stream'});
+    const send=(delta:any,finish:string|null=null)=>res.write('data: '+JSON.stringify({id:'local-device',model:input.model,choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
     if(reply.tools){send({role:'assistant',tool_calls:reply.tools.map((c,index)=>({index,id:c.id,type:'function',function:{name:c.name,arguments:JSON.stringify(c.arguments)}}))});send({},'tool_calls');}
     else{send({role:'assistant',content:reply.text??'Local device reply.'});if(reply.hold){await once(res,'close');return;}send({},'stop');}
     res.end('data: [DONE]\n\n');
   }catch{res.destroy();}});provider.listen(0,'127.0.0.1');await once(provider,'listening');const p=provider.address();assert.ok(p&&typeof p!=='string');
   const reach=new ReachStore(join(root,'reach.sqlite'));reach.bootstrap('device-test','local-device-test-password');const session=reach.login('device-test','local-device-test-password');
   const config={stateDirectory:join(root,'desk'),binary:binary!,endpoint:`http://127.0.0.1:${p.port}/v1`,model:'device-fixture',modelToken:'local-device-token',developmentLoopback:true,maxSeconds:60,maxCalls:8};
+  const agentModel=onsiteModel?new AgentModelBroker({endpoint:config.endpoint,model:'onsite-device-fixture',token:'local-agent-fixture-token',contextWindow:131072,maxOutput:4096,imageInput:false,development:true}):undefined;
   const probe=portServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const available=probe.address();assert.ok(available&&typeof available!=='string');const port=available.port;await new Promise<void>(r=>probe.close(()=>r()));
-  const base=`http://127.0.0.1:${port}`,desk=new DeskHost(config),server=reachServer({store:reach,desk,publicOrigin:base,allowInsecureLoopback:true});server.listen(port,'127.0.0.1');await once(server,'listening');const children:ReturnType<typeof child>[]=[];
+  const base=`http://127.0.0.1:${port}`,desk=new DeskHost(config),server=reachServer({store:reach,desk,agentModel,publicOrigin:base,allowInsecureLoopback:true});server.listen(port,'127.0.0.1');await once(server,'listening');const children:ReturnType<typeof child>[]=[];
   const request=(path:string,method='GET',data?:unknown)=>fetch(base+path,{method,headers:{authorization:'Bearer '+session.token,'content-type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
-  async function node(name:string){const state=join(root,'node-'+name),cwd=join(root,'remote-'+name);mkdirSync(cwd);const code=reach.createPairing(session.user.id).code;const paired=await child(['--state-dir',state,'pair','--server',base,'--code',code,'--name',name,'--development']).done;assert.equal(paired.code,0,paired.errors);const runner=child(['--state-dir',state,'run']);children.push(runner);const target:any=await until(()=>reach.nodes(session.user.id).find((n:any)=>n.name===name),(n:any)=>n?.online&&n.capabilities.includes('command.run'));return {state,cwd,runner,target:{nodeId:target.id,epoch:target.epoch,cwd}};}
+  function runNode(state:string){
+    const runner=child(['--state-dir',state,'run'],onsiteModel?{...process.env,REACH_AGENT_CONFIG:agentConfig}:undefined);
+    children.push(runner);
+    return runner;
+  }
+  async function waitForNode(nodeId:string,epoch:number,runner:ReturnType<typeof child>){
+    await until(async()=>{
+      if(runner.proc.exitCode!==null||runner.proc.signalCode!==null){
+        const result=await runner.done;
+        throw Error(`Local Reach Node exited before advertising its capability (${result.code}): ${result.errors}`);
+      }
+      return reach.nodes(session.user.id).find((n:any)=>n.id===nodeId&&n.epoch===epoch);
+    },n=>!!n?.online&&n.capabilities.includes(onsiteModel?'agent.delegate':'command.run'));
+  }
+  async function node(name:string,fixtureName=name){
+    const state=join(root,'node-'+fixtureName),cwd=join(root,'remote-'+fixtureName);mkdirSync(cwd);
+    const code=reach.createPairing(session.user.id).code;
+    const paired=await child(['--state-dir',state,'pair','--server',base,'--code',code,'--name',name,'--development']).done;
+    assert.equal(paired.code,0,paired.errors);
+    const {nodeId,epoch}=JSON.parse(paired.output) as {nodeId:string;epoch:number};
+    const runner=runNode(state);
+    await waitForNode(nodeId,epoch,runner);
+    return {state,cwd,runner,target:{nodeId,epoch,cwd}};
+  }
   async function conversation(){const id=randomUUID();assert.equal((await request('/api/v1/desk/conversations','POST',{id})).status,201);return id;}
-  async function repair(original:Awaited<ReturnType<typeof node>>,name:string){await kill(original.runner);const code=reach.createPairing(session.user.id).code,paired=await child(['--state-dir',original.state,'pair','--server',base,'--code',code,'--name',name,'--development']).done;assert.equal(paired.code,0,paired.errors);const runner=child(['--state-dir',original.state,'run']);children.push(runner);const current:any=await until(()=>reach.nodes(session.user.id).find((n:any)=>n.id===original.target.nodeId),(n:any)=>n?.online&&n.epoch>original.target.epoch&&n.capabilities.includes('command.run'));return {...original,runner,target:{nodeId:current.id,epoch:current.epoch,cwd:original.cwd}};}
-  return {root,reach,session,desk,config,base,requests,request,node,repair,conversation,async close(){for(const c of children)await kill(c);await server.shutdown();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskDeviceEvidence:root}));}};
+  async function repair(original:Awaited<ReturnType<typeof node>>,name:string){
+    await kill(original.runner);
+    const code=reach.createPairing(session.user.id).code;
+    const paired=await child(['--state-dir',original.state,'pair','--server',base,'--code',code,'--name',name,'--development']).done;
+    assert.equal(paired.code,0,paired.errors);
+    const {nodeId,epoch}=JSON.parse(paired.output) as {nodeId:string;epoch:number};
+    assert.equal(nodeId,original.target.nodeId);
+    assert.ok(epoch>original.target.epoch);
+    const runner=runNode(original.state);
+    await waitForNode(nodeId,epoch,runner);
+    return {...original,runner,target:{nodeId,epoch,cwd:original.cwd}};
+  }
+  return {root,reach,session,desk,config,base,requests,onsiteRequests,request,node,repair,conversation,async close(){for(const c of children)await kill(c);await server.shutdown();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskDeviceEvidence:root}));}};
 }
 async function consume(response:Response){assert.equal(response.status,200);const text=await response.text();return text.split('\n').filter(s=>s.startsWith('data: ')).map(s=>JSON.parse(s.slice(6)));}
 
@@ -50,6 +92,62 @@ test('Desk routes real file and command tools to the selected Node and preserves
     const second=await consume(await f.request(path,'POST',{id:randomUUID(),content:'Continue without a device target.'}));assert.equal(second.at(-1).status,'completed');assert.equal(f.requests.length,4);assert.ok(JSON.stringify(f.requests[3].messages).includes('onsite-stdout')||JSON.stringify(f.requests[3].messages).includes(ops[0].id));assert.ok(!f.requests[3].tools.some((t:any)=>t.function.name==='reach_execute'));
     const duplicate=await consume(await f.request(path,'POST',{id,content:'Apply device operations using the selected target.',target:node.target}));assert.equal(duplicate.at(-1).status,'completed');assert.equal(f.reach.operations(f.session.user.id).length,4);
     writeFileSync(join(f.root,'asserted.json'),JSON.stringify({operations:ops,calls,providerCalls:f.requests.length,nodeBinarySha256:createHash('sha256').update(readFileSync(nodeBinary!)).digest('hex')},null,2));
+  }finally{await f.close();}
+});
+
+test('Desk delegates to the exact same-named Node selected by ID and rejects a stale pairing before sending to either model', {skip:!binary||!nodeBinary,timeout:90000}, async()=>{
+  const expected='original selected device bytes';
+  const f=await fixture((input,index)=>{
+    const tools=(input.tools??[]).map((tool:any)=>tool.function.name);
+    if(index===1){
+      assert.ok(!tools.includes('reach_agent_delegate'));
+      return {text:'Cloud reply.'};
+    }
+    assert.ok(tools.includes('reach_agent_delegate'));
+    if(index===2)return {tools:[{id:'delegate',name:'reach_agent_delegate',arguments:{objective:'Read the marker file on the selected device.'}}]};
+    assert.equal(index,3);
+    const receipt=input.messages.find((message:any)=>message.role==='tool'&&message.tool_call_id==='delegate');
+    assert.ok(receipt);
+    const {operation,taskAccepted}=JSON.parse(receipt.content);
+    assert.equal(operation.result.status,'awaiting_review');
+    assert.equal(operation.result.output,'Read the original file.');
+    assert.equal(operation.result.outputTruncated,false);
+    assert.equal(operation.result.nextOffset,0);
+    assert.equal(operation.result.childOperationIds.length,1);
+    assert.equal(taskAccepted,false);
+    return {text:'Selected device replied.'};
+  },(input,index)=>{
+    if(index===1)return {tools:[{id:'read-marker',name:'reach_execute',arguments:{command:{kind:'file.read',path:'marker.txt',length:128}}}]};
+    assert.equal(index,2);
+    const receipt=input.messages.find((message:any)=>message.role==='tool'&&message.tool_call_id==='read-marker');
+    assert.ok(receipt);
+    assert.ok(receipt.content.includes(Buffer.from(expected).toString('base64')));
+    return {text:'Read the original file.'};
+  });
+  try{
+    const first=await f.node('Same name','first'),selected=await f.node('Same name','selected');
+    writeFileSync(join(first.cwd,'marker.txt'),'different device bytes');
+    writeFileSync(join(selected.cwd,'marker.txt'),expected);
+    const devices=await (await f.request('/api/v1/desk/devices')).json() as {nodes:{id:string;name:string}[]};
+    assert.deepEqual(new Set(devices.nodes.filter(node=>node.name==='Same name').map(node=>node.id)),new Set([first.target.nodeId,selected.target.nodeId]));
+    const conversation=await f.conversation(),path=`/api/v1/desk/conversations/${conversation}/messages`;
+    const post=(content:string,target?:typeof selected.target)=>f.request(path,'POST',{id:randomUUID(),content,target,options:{memory:false}});
+    const cloud=await consume(await post('Reply in the cloud.'));
+    assert.equal(cloud.at(-1).status,'completed',JSON.stringify(cloud));
+    assert.equal(f.reach.operations(f.session.user.id).length,0);
+    const current=await f.repair(selected,'Same name');
+    const stale=await post('Read through a stale pairing.',selected.target);
+    assert.equal(stale.status,409);
+    assert.equal((await stale.json() as {error:{code:string}}).error.code,'node_pairing_changed');
+    assert.deepEqual([f.requests.length,f.onsiteRequests.length,f.reach.operations(f.session.user.id).length],[1,0,0]);
+    const onsite=await consume(await post('Read marker.txt on the selected device.',current.target));
+    assert.equal(onsite.at(-1).status,'completed',JSON.stringify(onsite.at(-1)));
+    assert.equal(f.requests.length,3);
+    assert.equal(f.onsiteRequests.length,2);
+    const operations=f.reach.operations(f.session.user.id).map(row=>f.reach.operation(f.session.user.id,String(row.id)));
+    assert.equal(operations.length,2);
+    assert.ok(operations.every(operation=>operation.node_id===current.target.nodeId&&operation.epoch===current.target.epoch&&operation.execution==='succeeded'));
+    assert.deepEqual(new Set(operations.map(operation=>JSON.parse(operation.command_json).kind)),new Set(['agent.delegate','file.read']));
   }finally{await f.close();}
 });
 

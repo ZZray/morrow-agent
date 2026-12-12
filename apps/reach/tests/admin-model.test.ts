@@ -19,6 +19,15 @@ test('hash routes round-trip and fall back to the device list', () => {
   assert.equal(M.navSection({ page: 'operation', id }), 'operations');
 });
 
+test('device chat links open a new Desk conversation for the exact node', () => {
+  const target: M.Route = { page: 'desk', id: null, deviceId: id };
+  assert.equal(M.routeHash(target), `#/desk?device=${id}`);
+  assert.deepEqual(M.parseRoute(M.routeHash(target)), target);
+  assert.deepEqual(M.parseRoute(`#/desk?device=${id.toUpperCase()}`), target);
+  assert.deepEqual(M.parseRoute('#/desk?device=invalid'), { page: 'devices' });
+  assert.deepEqual(M.parseRoute(`#/desk/${id}?legacy=1`), { page: 'desk', id });
+});
+
 test('pairing alone is not online: devices wait for a real capability report', () => {
   assert.equal(M.deviceState(device({ capabilities: [], online: true })), 'waiting');
   assert.equal(M.deviceState(device()), 'online');
@@ -28,6 +37,21 @@ test('pairing alone is not online: devices wait for a real capability report', (
   assert.deepEqual(M.filterDevices(list, 'offline', '').map(d => d.name), ['Spare']);
   assert.deepEqual(M.filterDevices(list, 'all', 'lab').map(d => d.name), ['Lab-PC']);
   assert.deepEqual(M.filterDevices(list, 'waiting', ' NEW ').map(d => d.name), ['New']);
+});
+
+test('device labels distinguish exact duplicate names, expanding a colliding ID prefix', () => {
+  const primary = device();
+  const second = device({ id: 'abcd1234-d9cb-469f-a165-70867728950e', online: false });
+  const near = device({ id: '0f8fad5b-f9cb-469f-a165-70867728950e', revoked: 1 });
+  const differentName = device({ id: '0f8fad5b-b9cb-469f-a165-70867728950e', name: 'lab-pc' });
+  assert.equal(M.deviceDisplayLabel(primary, [primary, differentName]), 'Lab-PC');
+  assert.equal(M.deviceDisplayLabel(primary, [primary, second]), 'Lab-PC · 0f8fad5b');
+  assert.deepEqual([primary, second, near, differentName].map(node => M.deviceDisplayLabel(node, [primary, second, near, differentName])), [
+    'Lab-PC · 0f8fad5b-d',
+    'Lab-PC · abcd1234',
+    'Lab-PC · 0f8fad5b-f',
+    'lab-pc',
+  ]);
 });
 
 test('operation filters keep unknown results under attention, not done', () => {

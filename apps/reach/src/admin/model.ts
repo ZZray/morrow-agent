@@ -23,9 +23,13 @@ export interface DeviceEvent { sequence: number; nodeId: string; nodeName: strin
 export type Route =
   | { page: 'devices' } | { page: 'device'; id: string }
   | { page: 'operations' } | { page: 'operation'; id: string }
-  | { page: 'stats' } | { page: 'downloads' } | { page: 'mcp' } | { page: 'settings' } | { page: 'desk'; id: string | null };
+  | { page: 'stats' } | { page: 'downloads' } | { page: 'mcp' } | { page: 'settings' } | { page: 'desk'; id: string | null; deviceId?: string };
 export const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export function parseRoute(hash: string): Route {
+  const deskDevice = /^#?\/desk\?device=([^&]*)$/.exec(hash)?.[1];
+  if (deskDevice !== undefined) return uuidPattern.test(deskDevice)
+    ? { page: 'desk', id: null, deviceId: deskDevice.toLowerCase() }
+    : { page: 'devices' };
   const [, page = '', id = ''] = hash.replace(/^#/, '').split('/');
   if (page === 'devices' && uuidPattern.test(id)) return { page: 'device', id: id.toLowerCase() };
   if (page === 'operations' && uuidPattern.test(id)) return { page: 'operation', id: id.toLowerCase() };
@@ -34,14 +38,19 @@ export function parseRoute(hash: string): Route {
   if (page === 'downloads' && !id) return { page: 'downloads' };
   if (page === 'mcp' && !id) return { page: 'mcp' };
   if (page === 'settings' && !id) return { page: 'settings' };
-  if (page === 'desk') return { page: 'desk', id: uuidPattern.test(id) ? id.toLowerCase() : null };
+  if (page === 'desk') {
+    const conversationId = id.split('?')[0];
+    return { page: 'desk', id: uuidPattern.test(conversationId) ? conversationId.toLowerCase() : null };
+  }
   return { page: 'devices' };
 }
 export function routeHash(route: Route): string {
   switch (route.page) {
     case 'device': return `#/devices/${route.id}`;
     case 'operation': return `#/operations/${route.id}`;
-    case 'desk': return route.id ? `#/desk/${route.id}` : '#/desk';
+    case 'desk':
+      if (route.id) return `#/desk/${route.id}`;
+      return route.deviceId ? `#/desk?device=${route.deviceId}` : '#/desk';
     default: return `#/${route.page}`;
   }
 }
@@ -79,6 +88,16 @@ export function isActive(op: Pick<OperationSummary, 'execution' | 'delivery'>) {
 }
 
 // ---------- 筛选与搜索 ----------
+export function deviceDisplayLabel(device: { id: string; name: string }, devices: readonly { id: string; name: string }[]): string {
+  const peers = devices.filter(other => other.name === device.name && other.id !== device.id);
+  if (!peers.length) return device.name;
+  let length = 8;
+  while (length < device.id.length && peers.some(other => other.id.slice(0, length) === device.id.slice(0, length))) {
+    length++;
+  }
+  return `${device.name} · ${device.id.slice(0, length)}`;
+}
+
 export type DeviceFilter = 'all' | DeviceState;
 export function filterDevices(devices: Device[], filter: DeviceFilter, query: string): Device[] {
   const needle = query.trim().toLowerCase();
@@ -229,9 +248,9 @@ export function mergeEvents(existing: DeviceEvent[], incoming: DeviceEvent[], ca
   for (const event of incoming) bySequence.set(event.sequence, event);
   return [...bySequence.values()].sort((a, b) => a.sequence - b.sequence).slice(-cap);
 }
-export function eventTitle(event: DeviceEvent): string {
-  if (event.kind === 'reconnected') return `${event.nodeName} 恢复连接`;
-  return event.epoch > 1 ? `${event.nodeName} 重新配对后上线` : `${event.nodeName} 首次上线`;
+export function eventTitle(event: DeviceEvent, deviceLabel = event.nodeName): string {
+  if (event.kind === 'reconnected') return `${deviceLabel} 恢复连接`;
+  return event.epoch > 1 ? `${deviceLabel} 重新配对后上线` : `${deviceLabel} 首次上线`;
 }
 export function eventDetail(event: DeviceEvent, now = Date.now()): string {
   const when = formatTime(event.at, now);

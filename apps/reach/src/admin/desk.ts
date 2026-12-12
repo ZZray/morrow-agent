@@ -16,6 +16,7 @@ import type {Step} from './desk-steps.js';
 import {AgentPanel,applyGuidance} from './desk-agent.js';
 import type {Guidance} from './desk-agent.js';
 import {contextMenuPoint,placeFloatingMenu} from './desk-menu.js';
+import {deviceDisplayLabel,parseRoute,routeHash} from './model.js';
 
 interface User {id:string;username:string;csrf:string}
 interface Workspace {id:string;name:string;node_id:string|null;cwd:string;created_at:number;updated_at:number}
@@ -42,7 +43,6 @@ class Rejected extends Error {}
 const rejectedSubmissionCodes=new Set(['invalid_request','node_not_found','node_pairing_changed','desk_target_cwd_required','desk_message_conflict','desk_conversation_busy','desk_session_unsettled','desk_conversation_missing','desk_route_changed','desk_session_history_limit']);
 const apiBase=new URL('../api/v1/',import.meta.url);
 const logo=new URL('reach.svg',import.meta.url).href;
-const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CWD_STORE_KEY='reach.desk.nodeCwd';
 const COLLAPSED_WS_KEY='reach.desk.collapsedWS';
 const RAIL_COLLAPSED_KEY='reach.desk.railCollapsed';
@@ -52,12 +52,15 @@ const OPT_TOOLS_KEY='reach.desk.optTools';
 const states=new Map<string,ConversationState>(),streams=new Map<string,Stream>(),drafts=new Map<string,string>();
 const messageNodes=new Map<string,{root:HTMLElement;body:HTMLElement;status:HTMLElement;foot:HTMLElement;record:HTMLButtonElement;copyAnswer:HTMLButtonElement;actionsRow:HTMLElement;operations:HTMLElement;gallery:ImageGallery;steps:HTMLDetailsElement;agent:AgentPanel}>();
 const targets=new Map<string,Target|null>();let devices:DeviceNode[]=[],deviceSequence=0;
+let entryNodeId:string|undefined,deviceListStatus:'loading'|'ready'|'error'='loading';
+let historyLoaded=false;
 const settlementReads=new Map<string,object>();
 let context:DeskContext|null=null,user:User|null=null,epoch=0,view=0,listSequence=0,selected:string|null=null,conversations:Conversation[]=[],admitting:object|null=null;
 let workspaces:Workspace[]=[],selectedWorkspaceId:string|null=null,collapsedWS=readCollapsedSet(),railCollapsed=readRailCollapsed(),railQuery='';
 let optMemory=readBoolOpt(OPT_MEMORY_KEY,true),optTools=readBoolOpt(OPT_TOOLS_KEY,true);
 let deskRoot:HTMLElement|null=null,sidePanel:HTMLElement|null=null,railToggle:HTMLButtonElement|null=null,railSheetOpen=false,railSearchInput:HTMLInputElement|null=null;
 let transcript:HTMLElement|null=null,sidebar:HTMLElement|null=null,title:HTMLElement|null=null,notice:HTMLElement|null=null;
+let targetNotice:HTMLElement|null=null,welcomeLocation:HTMLElement|null=null;
 let input:HTMLTextAreaElement|null=null,sendButton:HTMLButtonElement|null=null,stopButton:HTMLButtonElement|null=null,latest:HTMLButtonElement|null=null;
 let connPill:HTMLButtonElement|null=null,targetPill:HTMLButtonElement|null=null,modelPill:HTMLButtonElement|null=null,modelMenu:HTMLElement|null=null,modelSwitching=false;
 let drawerToggle:HTMLButtonElement|null=null,asidePanel:HTMLElement|null=null,asideScrim:HTMLElement|null=null,drawerOpen=false;
@@ -104,10 +107,10 @@ function reset(){
   for(const stream of streams.values())stream.controller.abort();streams.clear();
   for(const nodes of messageNodes.values())nodes.gallery.dispose();
   treeHandle?.dispose();treeHandle=null;treeKey='';
-  states.clear();drafts.clear();targets.clear();devices=[];settlementReads.clear();conversations=[];workspaces=[];
+  states.clear();drafts.clear();targets.clear();devices=[];entryNodeId=undefined;deviceListStatus='loading';historyLoaded=false;settlementReads.clear();conversations=[];workspaces=[];
   selected=null;selectedWorkspaceId=null;user=null;context=null;admitting=null;messageNodes.clear();currentModelName='';drawerOpen=false;railSheetOpen=false;railQuery='';modelSwitching=false;
   ctxMenu?.remove();ctxTarget=null;ctxMenu=null;deskRoot=null;sidePanel=null;railToggle=null;railSearchInput=null;modelMenu=null;optMemCheck=null;optToolCheck=null;
-  transcript=null;sidebar=null;title=null;notice=null;input=null;sendButton=null;stopButton=null;latest=null;
+  transcript=null;sidebar=null;title=null;notice=null;targetNotice=null;welcomeLocation=null;input=null;sendButton=null;stopButton=null;latest=null;
   connPill=null;targetPill=null;modelPill=null;drawerToggle=null;asidePanel=null;asideScrim=null;
   devListBox=null;cwdInput=null;treeWrap=null;treeHint=null;treeCwdRow=null;asideMemoryBox=null;asideToolsBox=null;asideToolsCount=null;
   attachMenu=null;plusButton=null;attachSkillMeta=null;queueBox=null;
@@ -123,6 +126,9 @@ async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
 
 export function mountDesk(root:HTMLElement,next:DeskContext){
   reset();context=next;user=next.user;const version=epoch;
+  optTools=readBoolOpt(OPT_TOOLS_KEY,true);
+  const route=parseRoute(location.hash);
+  if(route.page==='desk')entryNodeId=route.deviceId;
   root.classList.add('desk');
   if(next.availability!=='running'){
     const empty=el('section','desk-empty');
@@ -191,7 +197,9 @@ function layout(root:HTMLElement){
   queueBox=el('section','desk-queue');queueBox.hidden=true;queueBox.setAttribute('aria-label','排队消息');
 
   const composer=el('form','composer');
+  targetNotice=el('p','notice');targetNotice.id='desk-target-notice';targetNotice.setAttribute('role','status');
   input=el('textarea');input.placeholder=PLACEHOLDER;input.setAttribute('aria-label','消息');input.maxLength=32000;input.rows=2;
+  input.setAttribute('aria-describedby',targetNotice.id);
   input.addEventListener('input',()=>{drafts.set(selected??'new',input!.value);if(input!.value)hideSuggestion();else showSuggestion();composeState();});
   input.addEventListener('keydown',event=>{const text=input!.dataset.suggestion;if(!text||input!.value)return;if(event.key==='Tab'&&!event.shiftKey){event.preventDefault();input!.value=text;drafts.set(selected??'new',text);hideSuggestion();input!.dispatchEvent(new Event('input',{bubbles:true}));}else if(event.key==='Escape'){event.preventDefault();if(selected)suggestions.delete(selected);hideSuggestion();}});
   input.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!sendButton!.disabled)composer.requestSubmit();}});
@@ -236,7 +244,7 @@ function layout(root:HTMLElement){
   composer.append(attachMenu,modelMenu,attachments.bar,skills.bar,input,toolbar);
   composer.addEventListener('submit',event=>{event.preventDefault();if(busyNow()){queueInput();return;}void send().catch(error=>{if(!(error instanceof Stale))showError(error instanceof Error?error.message:'提交未完成');});});
 
-  inner.append(latest,notice,queueBox,composer);wrap.append(inner);workspace.append(bar,transcript,wrap);
+  inner.append(latest,notice,targetNotice,queueBox,composer);wrap.append(inner);workspace.append(bar,transcript,wrap);
 
   // 右侧可展开「工具与连接」抽屉（对照 HandWave #asidePanel）。
   asideScrim=el('div','desk-scrim');asideScrim.hidden=true;asideScrim.addEventListener('click',()=>{toggleDrawer(false);toggleRailSheet(false);});
@@ -253,7 +261,7 @@ function layout(root:HTMLElement){
     wrapOpt.append(box,el('span','',label));return {wrapOpt,box};
   };
   const memOpt=makeOpt('记忆检索',optMemory,next=>{optMemory=next;saveBoolOpt(OPT_MEMORY_KEY,next);});
-  const toolOpt=makeOpt('远程设备工具',optTools,next=>{optTools=next;saveBoolOpt(OPT_TOOLS_KEY,next);drawTarget();composeState();if(selected? !states.get(selected)?.messages.length:true)paint();});
+  const toolOpt=makeOpt('远程设备工具',optTools,next=>{setDeviceTools(next);drawTarget();composeState();if(selected? !states.get(selected)?.messages.length:true)paint();});
   optMemCheck=memOpt.box;optToolCheck=toolOpt.box;
   optList.append(memOpt.wrapOpt,toolOpt.wrapOpt);optBlock.append(optHead,optList);
 
@@ -269,11 +277,13 @@ function layout(root:HTMLElement){
   treeHead.append(el('span','','设备目录'),treeRefresh);
   treeCwdRow=el('div','tree-cwd-row');
   cwdInput=el('input','tree-cwd-input');cwdInput.type='text';cwdInput.autocomplete='off';cwdInput.placeholder='填写该机器上的项目目录';
+  cwdInput.setAttribute('aria-label','设备上的绝对工作目录');
   const cwdLoadBtn=button('载入',()=>{clearTimeout(cwdSaveTimer);persistActiveWorkspaceBinding(currentTarget());drawTreeBlock(true);},'btn ghost sm');
   cwdInput.addEventListener('input',()=>{
     const target=currentTarget();if(!target)return;
     const next={...target,cwd:cwdInput!.value};targets.set(selected??'new',next);saveNodeCwd(target.nodeId,cwdInput!.value);
-    clearTimeout(cwdSaveTimer);cwdSaveTimer=window.setTimeout(()=>persistActiveWorkspaceBinding(next),450);
+    clearTimeout(cwdSaveTimer);
+    if(!entryNodeId)cwdSaveTimer=window.setTimeout(()=>persistActiveWorkspaceBinding(next),450);
     drawTarget();composeState();
   });
   cwdInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();clearTimeout(cwdSaveTimer);persistActiveWorkspaceBinding(currentTarget());drawTreeBlock(true);}});
@@ -298,7 +308,7 @@ function layout(root:HTMLElement){
   document.body.append(ctxMenu);
   bindGlobalListeners();
   root.append(sidePanel,workspace,asideScrim,asidePanel);
-  paint();void showModel();void refreshDevices().catch(error=>{if(!(error instanceof Stale))showError('设备列表暂时不可用，请刷新设备。');});
+  paint();void showModel();void refreshDevices().catch(error=>{if(!(error instanceof Stale)&&!entryNodeId)showError('设备列表暂时不可用，请刷新设备。');});
 }
 
 function toggleAttachMenu(force?:boolean){
@@ -340,7 +350,7 @@ function activeWorkspace():Workspace|undefined{
 function workspaceDeviceLabel(w:Workspace):string{
   if(!w.node_id)return '云端';
   const node=devices.find(n=>n.id===w.node_id&&!n.revoked);
-  return node?node.name:w.node_id.slice(0,8);
+  return node?deviceDisplayLabel(node,devices):w.node_id.slice(0,8);
 }
 function workspaceTarget(w:Workspace|undefined):Target|null{
   if(!w||!w.node_id)return null;
@@ -349,6 +359,7 @@ function workspaceTarget(w:Workspace|undefined):Target|null{
   return {nodeId:node.id,epoch:node.epoch,cwd:w.cwd||readNodeCwd(node.id),name:node.name,platform:node.platform};
 }
 function persistActiveWorkspaceBinding(next:Target|null){
+  if(entryNodeId)return;
   const ws=activeWorkspace();if(!ws)return;
   const nodeId=next?.nodeId??null,cwd=next?.cwd??'';
   if(ws.node_id===nodeId&&ws.cwd===cwd)return;
@@ -359,58 +370,107 @@ function persistActiveWorkspaceBinding(next:Target|null){
     .catch(()=>{});
 }
 
+function setDeviceTools(enabled:boolean,persist=true){
+  optTools=enabled;
+  if(optToolCheck)optToolCheck.checked=enabled;
+  if(persist)saveBoolOpt(OPT_TOOLS_KEY,enabled);
+}
 function chooseTarget(value:string){
-  const node=devices.find(n=>n.id+'@'+n.epoch===value);
+  const node=devices.find(n=>n.id+'@'+n.epoch===value&&!n.revoked);
+  if(value&&!node)return;
   const previous=currentTarget();
   const remembered=node?(previous?.nodeId===node.id?previous.cwd:readNodeCwd(node.id)):'';
   const next:Target|null=node?{nodeId:node.id,epoch:node.epoch,cwd:remembered,name:node.name,platform:node.platform}:null;
   targets.set(selected??'new',next);
-  clearTimeout(cwdSaveTimer);persistActiveWorkspaceBinding(next);
+  if(node)setDeviceTools(true);
+  clearTimeout(cwdSaveTimer);
+  if(entryNodeId){entryNodeId=node?.id;address();}else persistActiveWorkspaceBinding(next);
   drawTarget();drawTreeBlock(true);composeState();
-  if(node&&!remembered)cwdInput?.focus();
+  if(node&&!remembered.trim())cwdInput?.focus();
 }
 function currentTarget():Target|null{
   const key=selected??'new';
   if(targets.has(key))return targets.get(key)??null;
+  if(entryNodeId)return null;
   return selected?states.get(selected)?.messages.at(-1)?.target??workspaceTarget(activeWorkspace()):workspaceTarget(activeWorkspace());
 }
 function effectiveTarget():Target|null{
   return optTools?currentTarget():null;
 }
 async function refreshDevices(){
-  const token=++deviceSequence,result=await api<{nodes:DeviceNode[]}>('desk/devices');
+  const token=++deviceSequence;
+  let result:{nodes:DeviceNode[]};
+  try{result=await api('desk/devices');}
+  catch(error){
+    if(token!==deviceSequence||error instanceof Stale)return;
+    deviceListStatus='error';drawTarget();composeState();
+    throw error;
+  }
   if(token!==deviceSequence)return;
+  deviceListStatus='ready';
   devices=result.nodes;
-  if(!selected&&!targets.get('new')){const wt=workspaceTarget(activeWorkspace());if(wt)targets.set('new',wt);}
+  if(entryNodeId&&!targets.has('new')){
+    const node=devices.find(n=>n.id===entryNodeId&&!n.revoked);
+    if(node){
+      const cwd=readNodeCwd(node.id);
+      targets.set('new',{nodeId:node.id,epoch:node.epoch,cwd,name:node.name,platform:node.platform});
+      setDeviceTools(true,false);
+      if(!cwd.trim()){toggleDrawer(true);cwdInput?.focus();}
+    }
+  }else if(!entryNodeId&&!selected&&!targets.has('new')){
+    const wt=workspaceTarget(activeWorkspace());if(wt)targets.set('new',wt);
+  }
   drawSidebar();drawTarget();if(drawerOpen)drawTreeBlock(false);composeState();
 }
+function targetName(target:Target):string{
+  const node=devices.find(n=>n.id===target.nodeId);
+  return node?.name??target.name??'已配对设备';
+}
+function targetLabel(target:Target):string{return deviceDisplayLabel({id:target.nodeId,name:targetName(target)},devices);}
 function drawTarget(){
   const target=currentTarget();
   const node=target?devices.find(n=>n.id===target.nodeId&&n.epoch===target.epoch&&!n.revoked):null;
   const online=!!node?.online;
   const paused=!!target&&!optTools;
+  const name=target?targetLabel(target):'';
+  const baseName=target?targetName(target):'';
+  const pending=entryNodeId&&!target?(deviceListStatus==='loading'?'正在读取设备':'目标设备不可用'):'';
+  const fillPill=(pill:HTMLButtonElement,label:string)=>{
+    const dot=el('i','conn-dot'+(target&&!paused?(online?' on':' off'):''));
+    if(target&&!paused&&name!==baseName){
+      const discriminator=el('span','target-discriminator',name.slice(baseName.length));
+      pill.replaceChildren(dot,el('span','',baseName),discriminator);pill.setAttribute('aria-label',label);
+    }else{pill.replaceChildren(dot,el('span','',label));pill.removeAttribute('aria-label');}
+  };
+  const pausedLabel=entryNodeId?'设备工具已关闭':'云端（设备已暂停）';
+  if(welcomeLocation){
+    const ws=activeWorkspace();
+    const place=pending||(target&&(!paused||entryNodeId)?`设备「${name}」`:'云端对话');
+    welcomeLocation.textContent=ws?`工作区「${ws.name}」· ${place}。`:place;
+  }
   if(connPill){
-    const label=paused?'云端（设备已暂停）':target?(target.name??node?.name??'设备'):'云端对话';
-    connPill.replaceChildren(el('i','conn-dot'+(target&&!paused?(online?' on':' off'):'')),el('span','',label));
-    connPill.title=paused?'已关闭远程设备工具，本次对话仅在云端执行':target?`${target.name??node?.name??'设备'} · ${target.cwd||'未填写目录'}`:'点击选择远程设备或工作目录';
+    const label=paused?pausedLabel:name||pending||'云端对话';
+    fillPill(connPill,label);
+    connPill.title=paused?'已关闭远程设备工具，点击管理执行目标':target?`${name} · ${target.cwd||'未填写目录'} · ${target.nodeId}`:'点击选择远程设备或工作目录';
   }
   if(targetPill){
-    const label=paused?'云端（已暂停设备）':target?(target.name??node?.name??'设备'):'云端';
-    targetPill.replaceChildren(el('i','conn-dot'+(target&&!paused?(online?' on':' off'):'')),el('span','',label));
-    targetPill.title=paused?'远程设备工具已暂停，点此去恢复或切换':target?`执行位置：${target.name??'设备'}${target.cwd?` (${target.cwd})`:''}`:'当前在云端对话，点击切换设备';
+    const label=paused?pausedLabel:name||pending||'云端';
+    fillPill(targetPill,label);
+    targetPill.title=paused?'远程设备工具已暂停，点此去恢复或切换':target?`${name} · ${target.cwd||'未填写目录'} · ${target.nodeId}`:pending||'当前在云端对话，点击切换设备';
   }
   if(devListBox){
     const rows:HTMLElement[]=[];
-    const cloud=el('button','dev-row'+(!target?' active':''));cloud.type='button';
+    const cloudActive=!target&&!entryNodeId;
+    const cloud=el('button','dev-row'+(cloudActive?' active':''));cloud.type='button';cloud.setAttribute('aria-pressed',String(cloudActive));
     cloud.append(el('span','dev-row-main',),el('span','dev-badge','默认'));
     cloud.firstElementChild!.append(el('b','','云端直接对话'),el('small','','不使用远程设备，仅云端模型与记忆'));
     cloud.addEventListener('click',()=>chooseTarget(''));
     rows.push(cloud);
     for(const n of devices.filter(item=>!item.revoked)){
       const active=target?.nodeId===n.id&&target.epoch===n.epoch;
-      const row=el('button','dev-row'+(active?' active':''));row.type='button';
+      const row=el('button','dev-row'+(active?' active':''));row.type='button';row.title=n.id;row.setAttribute('aria-pressed',String(active));
       const main=el('span','dev-row-main'),savedCwd=active?target!.cwd:readNodeCwd(n.id);
-      main.append(el('b','',n.name),el('small','',`${n.platform}${savedCwd?' · '+savedCwd:''}`));
+      main.append(el('b','',deviceDisplayLabel(n,devices)),el('small','',`${n.platform}${savedCwd?' · '+savedCwd:''}`));
       row.append(main,el('span','dev-badge'+(n.online?' ok':''),n.online?'在线':'离线'));
       row.addEventListener('click',()=>chooseTarget(`${n.id}@${n.epoch}`));
       rows.push(row);
@@ -436,19 +496,19 @@ function drawTreeBlock(forceReload:boolean){
   }
   if(!target.cwd.trim()){
     treeHandle?.dispose();treeHandle=null;treeKey='';treeWrap.replaceChildren();
-    treeHint.hidden=false;treeHint.textContent=`已选「${node.name}」，填写该机器上的目录路径并点「载入」。`;
+    treeHint.hidden=false;treeHint.textContent=`已选「${targetLabel(target)}」。填写绝对工作目录即可发消息。点「载入」可浏览目录。`;
     return;
   }
   if(!node.online){
     treeHandle?.dispose();treeHandle=null;treeKey='';treeWrap.replaceChildren();
-    treeHint.hidden=false;treeHint.textContent=`设备「${node.name}」当前离线，上线后可点「刷新树」加载目录。`;
+    treeHint.hidden=false;treeHint.textContent=`设备「${targetLabel(target)}」当前离线，上线后可点「刷新树」加载目录。`;
     return;
   }
   treeHint.hidden=true;
   const nextKey=`${target.nodeId}@${target.epoch}:${target.cwd}`;
   if(!forceReload&&treeKey===nextKey&&treeHandle)return;
   treeHandle?.dispose();treeKey=nextKey;
-  treeHandle=mountWorkspaceTree(treeWrap,api,{nodeId:target.nodeId,cwd:target.cwd,name:node.name,platform:target.platform},insertPath);
+  treeHandle=mountWorkspaceTree(treeWrap,api,{nodeId:target.nodeId,cwd:target.cwd,name:targetLabel(target),platform:target.platform},insertPath);
 }
 
 async function loadAsideMemory(){
@@ -509,21 +569,23 @@ function toggleWSCollapsed(wsId:string){
   const folder=sidebar?.querySelector(`.ws-folder[data-ws-id="${wsId}"]`);
   if(folder){folder.classList.toggle('collapsed',collapsedWS.has(wsId));folder.setAttribute('aria-expanded',String(!collapsedWS.has(wsId)));}
 }
-function wantedConversation(){const id=location.hash.replace(/^#\/desk\/?/,'').split(/[/?]/)[0];return uuid.test(id)?id.toLowerCase():null;}
 async function load(){
   const version=epoch,sequence=++listSequence,viewAtRead=view;
   const [wsRes,convRes]=await Promise.all([api<{workspaces:Workspace[]}>('desk/workspaces'),api<{conversations:Conversation[]}>('desk/conversations')]);
   if(version!==epoch||sequence!==listSequence)return;
   workspaces=wsRes.workspaces;
   conversations=convRes.conversations.map(item=>({...item,...applySettlement(item.id,item)}));
+  historyLoaded=true;
   sortConversationsList();
-  const wanted=wantedConversation();
+  const route=parseRoute(location.hash),wanted=route.page==='desk'?route.id:null;
   const wantedConv=wanted?conversations.find(c=>c.id===wanted):undefined;
   if(wantedConv?.workspace_id&&workspaces.some(w=>w.id===wantedConv.workspace_id))selectedWorkspaceId=wantedConv.workspace_id;
   else if(!selectedWorkspaceId||!workspaces.some(w=>w.id===selectedWorkspaceId))selectedWorkspaceId=workspaces[0]?.id??null;
   if(selectedWorkspaceId)collapsedWS.delete(selectedWorkspaceId);
   drawSidebar();if(viewAtRead!==view)return;
-  if(wanted)await open(wanted,selectedWorkspaceId??undefined);else newConversation();
+  if(wanted)await open(wanted,selectedWorkspaceId??undefined);
+  else if(entryNodeId||targets.has('new'))paint();
+  else newConversation();
 }
 function drawSidebar(){
   if(!sidebar)return;
@@ -720,7 +782,10 @@ function openCreateWorkspaceDialog(){
   const nameField=el('input');nameField.maxLength=80;nameField.required=true;nameField.placeholder='例如：后端排查 / 前端重构';nameField.value='';
   const devSelect=el('select');
   devSelect.append(new Option('云端直接对话（不绑定设备）',''));
-  for(const n of devices.filter(item=>!item.revoked))devSelect.append(new Option(`${n.name}（${n.platform} · ${n.online?'在线':'离线'}）`,n.id));
+  for(const n of devices.filter(item=>!item.revoked)){
+    const option=new Option(`${deviceDisplayLabel(n,devices)}（${n.platform} · ${n.online?'在线':'离线'}）`,n.id);
+    option.title=n.id;devSelect.append(option);
+  }
   const cwdField=el('input');cwdField.maxLength=1024;cwdField.placeholder='可选，例如 E:\\repos\\project';cwdField.disabled=true;
   devSelect.addEventListener('change',()=>{
     const id=devSelect.value;cwdField.disabled=!id;
@@ -774,22 +839,28 @@ async function removeWorkspace(ws:Workspace){
   }else if(selected&&removedIds.has(selected))newConversation();
   else drawSidebar();
 }
-function address(){if(!location.hash.startsWith('#/desk'))return;history.replaceState(null,'',`${location.pathname}${location.search}#/desk${selected?'/'+selected:''}`);}
+function address(){if(!location.hash.startsWith('#/desk'))return;history.replaceState(null,'',`${location.pathname}${location.search}${routeHash({page:'desk',id:selected,deviceId:entryNodeId})}`);}
 function selectWorkspace(ws:Workspace){
-  view++;selected=null;selectedWorkspaceId=ws.id;
+  setDeviceTools(readBoolOpt(OPT_TOOLS_KEY,true),false);
+  view++;selected=null;entryNodeId=undefined;selectedWorkspaceId=ws.id;
   if(collapsedWS.has(ws.id)){collapsedWS.delete(ws.id);saveCollapsedSet(collapsedWS);}
-  targets.set('new',workspaceTarget(ws));
+  targets.delete('new');
+  const target=workspaceTarget(ws);if(target)targets.set('new',target);
   address();paint();toggleRailSheet(false);input?.focus();
 }
 function newConversation(wsId?:string){
+  setDeviceTools(readBoolOpt(OPT_TOOLS_KEY,true),false);
+  entryNodeId=undefined;
   if(wsId&&workspaces.some(w=>w.id===wsId))selectedWorkspaceId=wsId;
   const ws=activeWorkspace();
-  if(ws){collapsedWS.delete(ws.id);saveCollapsedSet(collapsedWS);targets.set('new',workspaceTarget(ws));}
-  else targets.delete('new');
+  if(ws){collapsedWS.delete(ws.id);saveCollapsedSet(collapsedWS);}
+  targets.delete('new');
+  const target=workspaceTarget(ws);if(target)targets.set('new',target);
   view++;selected=null;address();paint();toggleRailSheet(false);input?.focus();
 }
 async function open(id:string,explicitWsId?:string){
-  const token=++view,version=epoch;selected=id;
+  if(selected!==id)setDeviceTools(readBoolOpt(OPT_TOOLS_KEY,true),false);
+  const token=++view,version=epoch;selected=id;entryNodeId=undefined;
   const listed=conversations.find(item=>item.id===id);
   const wsId=explicitWsId??listed?.workspace_id??workspaces[0]?.id??null;
   if(wsId){selectedWorkspaceId=wsId;collapsedWS.delete(wsId);saveCollapsedSet(collapsedWS);}
@@ -808,10 +879,10 @@ function paint(){
   const baseTitle=state?.conversation.title??(selected?'正在读取对话…':'新会话');
   title.textContent=ws?`${ws.name} · ${baseTitle}`:baseTitle;
   input.value=drafts.get(selected??'new')??'';
+  welcomeLocation=null;
   if(!state?.messages.length){
-    const target=effectiveTarget(),place=target?`设备「${target.name??'已配对设备'}」`:'云端直接对话';
-    const sub=ws?`工作区「${ws.name}」· 当前在${place}。点右上「工具与连接」可切换主机、目录、记忆与工具。`:'整理一个问题，推敲一个想法，或者点右上「工具与连接」选中已配对的设备动手。';
-    const welcome=el('section','welcome');welcome.append(el('p','eyebrow',greeting()+'，'+(user?.username??'')),el('h2','',selected?'从这里继续':'先把想做的事，聊清楚。'),el('p','',sub),welcomeChips());transcript.append(welcome);
+    welcomeLocation=el('p');
+    const welcome=el('section','welcome');welcome.append(el('p','eyebrow',greeting()+'，'+(user?.username??'')),el('h2','',selected?'从这里继续':'先把想做的事，聊清楚。'),welcomeLocation,welcomeChips());transcript.append(welcome);
   }
   else for(const turn of state.messages)appendMessage(turn);
   updateNotice();drawTarget();if(drawerOpen){drawTreeBlock(false);drawToolLog();}
@@ -842,7 +913,7 @@ function appendMessage(turn:Turn){
   bindMessageCopyButton(userCopy,userCopyLabel,'复制',userActions,()=>turn.content);
   const userBubble=el('div','user-bubble-wrap');userBubble.append(el('div','body',turn.content),userActions);
   userMessage.append(userSpeaker,userBubble);
-  if(turn.target)userMessage.append(el('p','message-target',(turn.target.name??'Reach 设备')+' · '+turn.target.cwd));
+  if(turn.target){const label=el('p','message-target',targetLabel(turn.target)+' · '+turn.target.cwd);label.title=turn.target.nodeId;userMessage.append(label);}
   if(turn.attachments?.length)userMessage.append(attachmentList(turn.attachments,id=>new URL('desk/attachments/'+id,apiBase).href));
   if(turn.skills?.length)userMessage.append(el('p','message-skills','技能：'+turn.skills.map(skill=>skill.name||'已删除的技能').join('、')));
 
@@ -892,14 +963,30 @@ function update(turn:Turn){
   if(stick)transcript!.scrollTop=transcript!.scrollHeight;else latest!.hidden=false;composeState();
 }
 function updateNotice(){if(!notice)return;const state=selected?states.get(selected):undefined;if(state?.conversation.settlement_conflict)notice.textContent='正在核对会话状态，原记录和草稿已保留。';else if(state?.conversation.blocked)notice.textContent=state.messages.some(turn=>turn.status==='cancelling')?'正在核对停止后的会话状态，原记录和草稿已保留。':'上一条消息尚未结算，原记录已保留。核对后再继续；也可以另开一段对话。';else if(notice.textContent?.startsWith('正在核对')||notice.textContent?.startsWith('上一条消息尚未结算'))notice.textContent='';}
+function targetBlockReason():string{
+  if(entryNodeId&&!currentTarget()){
+    if(deviceListStatus==='loading')return '正在读取目标设备。';
+    if(deviceListStatus==='error')return '设备列表读取失败。请打开执行目标并刷新。';
+    return '该设备已解除配对或当前账户无法访问。请重新选择执行目标。';
+  }
+  if(entryNodeId&&!optTools)return '请开启远程设备工具，或在执行目标中选择云端对话。';
+  const target=effectiveTarget();
+  if(!target)return '';
+  if(deviceListStatus==='loading')return '正在核对目标设备。';
+  if(!devices.some(n=>n.id===target.nodeId&&n.epoch===target.epoch&&!n.revoked))return '无法确认设备的当前配对。请打开执行目标，刷新设备列表后重新选择。';
+  if(!target.cwd.trim())return '请打开执行目标，填写设备上的绝对工作目录后再发送。';
+  if(entryNodeId&&!historyLoaded)return '会话列表尚未就绪。读取失败时可点击刷新历史。';
+  return '';
+}
 function composeState(){
   if(!input||!sendButton||!stopButton)return;
-  const state=selected?states.get(selected):undefined,current=state?.messages.find(live),target=effectiveTarget(),targetInvalid=!!target&&(!target.cwd.trim()||!devices.some(n=>n.id===target.nodeId&&n.epoch===target.epoch&&!n.revoked));
+  const state=selected?states.get(selected):undefined,current=state?.messages.find(live),reason=targetBlockReason();
+  if(targetNotice&&targetNotice.textContent!==reason)targetNotice.textContent=reason;
   input.disabled=!!state?.conversation.blocked||!!state?.conversation.settlement_conflict;
   const queued=queues.get(selected??'')??[];
   sendButton.title=current?'添加到排队列表（可在队列中点立即发送）':'发送消息';
   sendButton.setAttribute('aria-label',current?'添加到排队列表':'发送消息');
-  sendButton.disabled=!!admitting||!input.value.trim()||!!attachments?.busy()||input.disabled||targetInvalid||(!!current&&queued.length>=QUEUE_LIMIT);
+  sendButton.disabled=!!admitting||!input.value.trim()||!!attachments?.busy()||input.disabled||!!reason||(!!current&&queued.length>=QUEUE_LIMIT);
   stopButton.hidden=!current;stopButton.disabled=!!current?.cancelRequested||current?.status==='cancelling'||current?.status==='submitting';
 }
 
@@ -914,7 +1001,7 @@ async function send(item?:QueueItem){
     conversationId=crypto.randomUUID();
     const conversation=await api<Conversation>('desk/conversations','POST',{id:conversationId,title:content.slice(0,80),...(wsId?{workspaceId:wsId}:{})});
     if(version!==epoch)throw new Stale();listSequence++;states.set(conversationId,{conversation,messages:[]});conversations.unshift(conversation);sortConversationsList();
-    if(token===view){const followup=drafts.get('new');if(followup!==undefined&&followup.trim()!==content){drafts.set(conversationId,followup);drafts.delete('new');}targets.set(conversationId,currentTarget());selected=conversationId;address();paint();}
+    if(token===view){const followup=drafts.get('new');if(followup!==undefined&&followup.trim()!==content){drafts.set(conversationId,followup);drafts.delete('new');}targets.set(conversationId,currentTarget());selected=conversationId;entryNodeId=undefined;address();paint();}
   }
   const state=states.get(conversationId);if(!state)throw Error('对话尚未读取完成，请稍后发送。');
   const turn:Turn={id:crypto.randomUUID(),conversationId,content,status:'submitting',output:'',reason:null,cancelRequested:false,createdAt:Date.now(),target,skills:skillIds.map((id,index)=>({id,name:skills?.names(skillIds)[index]??''})),attachments:fileMetas};state.messages.push(turn);if(!item){skills?.clear();attachments?.clear();}

@@ -40,7 +40,37 @@ export const deviceToolsFor=(target:unknown)=>deviceTools.map(tool=>({...tool,de
 function save(path:string,value:unknown){const bytes=JSON.stringify(value)+'\n';if(existsSync(path)){requireCondition(readFileSync(path,'utf8')===bytes,409,'desk_tool_evidence_conflict','原工具依据已变化');return {path,sha256:sha(bytes)};}const fd=openSync(path,'wx');try{writeFileSync(fd,bytes);fsyncSync(fd);}finally{closeSync(fd);}return {path,sha256:sha(bytes)};}
 function window(text:string,offset=0,length=8192){const all=Buffer.from(text);requireCondition(offset<=all.length,400,'desk_result_offset','读取起点超过原始内容');let end=Math.min(all.length,offset+length),body:string;for(;;)try{body=new TextDecoder('utf-8',{fatal:true}).decode(all.subarray(offset,end));requireCondition(end>offset||offset===all.length,400,'desk_utf8_window_too_small','本段长度不足以包含下一个完整字符，请增大读取长度');break;}catch(error){if(error instanceof ReachError)throw error;if(end<=offset||Math.min(all.length,offset+length)-end>=3)throw new ReachError(400,'desk_utf8_boundary','读取起点需要位于完整字符边界');end--;}
   return {offset,length:end-offset,totalBytes:all.length,sha256:sha(all),nextOffset:end,eof:end===all.length,text:body!};}
-function summary(op:OperationRow){return {operationId:op.id,nodeId:op.node_id,epoch:op.epoch,dispatchId:op.dispatch_id,payloadHash:op.payload_hash,delivery:op.delivery,execution:op.execution,cancelRequested:!!op.cancel_requested,result:op.result_json===null?null:window(op.result_json,0,4096)};}
+function delegatedText(value:unknown,maxBytes:number){
+  if(typeof value!=='string')return null;
+  // The receipt becomes a JSON string inside the model request.
+  const delimiters=Buffer.byteLength(JSON.stringify(JSON.stringify('')));
+  let bytes=0,text='';
+  for(const character of value){
+    bytes+=Buffer.byteLength(JSON.stringify(JSON.stringify(character)))-delimiters;
+    if(bytes>maxBytes)return {text,truncated:true};
+    text+=character;
+  }
+  return {text,truncated:false};
+}
+function delegatedResult(raw:string){
+  const result=JSON.parse(raw);
+  const output=delegatedText(result?.outcome?.last_candidate?.output,768);
+  const status=delegatedText(result?.status,128);
+  const reason=delegatedText(result?.reason,128)??delegatedText(result?.error,128)??delegatedText(result?.outcome?.stop,128);
+  const originalChildren=Array.isArray(result?.childOperationIds)?result.childOperationIds:[];
+  const childOperationIds=originalChildren.slice(0,16).filter((id:unknown)=>identifier.safeParse(id).success);
+  // Native closure evidence can consume the model's request budget. Read the unmodified result with reach_result, starting at offset zero.
+  return {totalBytes:Buffer.byteLength(raw),sha256:sha(raw),nextOffset:0,eof:false,
+    ...(status?{status:status.text}:{}),
+    ...(reason?{reason:reason.text}:{}),
+    ...(output?{output:output.text,outputTruncated:output.truncated}:{}),
+    childOperationIds,childOperationIdsTruncated:childOperationIds.length<originalChildren.length};
+}
+function summary(op:OperationRow){
+  const raw=op.result_json;
+  const result=raw===null?null:JSON.parse(op.command_json).kind==='agent.delegate'?delegatedResult(raw):window(raw,0,4096);
+  return {operationId:op.id,nodeId:op.node_id,epoch:op.epoch,dispatchId:op.dispatch_id,payloadHash:op.payload_hash,delivery:op.delivery,execution:op.execution,cancelRequested:!!op.cancel_requested,result};
+}
 const terminal=(op:OperationRow)=>['succeeded','failed','cancelled','unknown'].includes(op.execution);
 function stableRequestId(task:string,run:string,call:string){const h=sha(JSON.stringify([task,run,call]));return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;}
 export interface DeviceReply {value:any;is_error:boolean;settlement:'Settled'|'Unknown';operation_receipt:string;images?:ModelImage[]}

@@ -254,6 +254,7 @@
 .desk .ct-icon:hover, .desk .ct-icon[aria-expanded="true"] { background: var(--well-2); color: var(--text); }
 .desk .ct-pill { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 190px; height: 30px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font-size: 12.5px; cursor: pointer; transition: background-color 120ms, color 120ms; }
 .desk .ct-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk .target-discriminator { flex-shrink: 0; max-width: 65%; font-variant-numeric: tabular-nums; }
 .desk .ct-pill:hover { background: var(--well); color: var(--text); }
 .desk .ct-send { display: grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); cursor: pointer; transition: filter 120ms, transform 140ms var(--ease-out); }
 .desk .ct-send:hover:not(:disabled) { filter: brightness(0.95); transform: translateY(-1px); }

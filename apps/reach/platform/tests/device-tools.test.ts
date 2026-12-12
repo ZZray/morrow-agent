@@ -56,18 +56,34 @@ test('Desk delegation pins the selected device and budget, and reuses the origin
     assert.equal(dispatch.epoch,f.target.epoch);
     const operation=f.access.operation(f.target,dispatch.operationId);
     assert.deepEqual(dispatch.command,{kind:'agent.delegate',sessionId:operation.request_id,cwd:f.target.cwd,objective,sources:[],maxRuns:1,maxCalls:8,maxToolCalls:8,maxSeconds:120,maxOutput:4096});
+    const output='\0"\\🙂'.repeat(128),childOperationIds=Array.from({length:17},()=>randomUUID());
     for(const [index,kind] of ['received','running','failed'].entries()){
-      f.reach.record(node,{operationId:dispatch.operationId,dispatchId:dispatch.dispatchId,payloadHash:dispatch.payloadHash,eventId:randomUUID(),sequence:index+1,kind:kind as 'received'|'running'|'failed',data:{fixture:true}});
+      const data:Parameters<ReachStore['record']>[1]['data']=kind==='failed'?{error:'controlled failure',childOperationIds,outcome:{last_candidate:{output}}}:{fixture:true};
+      f.reach.record(node,{operationId:dispatch.operationId,dispatchId:dispatch.dispatchId,payloadHash:dispatch.payloadHash,eventId:randomUUID(),sequence:index+1,kind:kind as 'received'|'running'|'failed',data});
     }
     const receipt=await pending;
     assert.equal(receipt.value.operation.operationId,dispatch.operationId);
     assert.equal(receipt.value.operation.execution,'failed');
     assert.equal(receipt.value.taskAccepted,false);
     assert.equal(receipt.settlement,'Settled');
+    const compact=receipt.value.operation.result;
+    const raw=f.access.operation(f.target,dispatch.operationId).result_json!;
+    assert.equal(compact.totalBytes,Buffer.byteLength(raw));
+    assert.equal(compact.nextOffset,0);
+    assert.equal(compact.text,undefined);
+    assert.equal(compact.reason,'controlled failure');
+    assert.equal(compact.outputTruncated,true);
+    assert.ok(output.startsWith(compact.output));
+    assert.ok(Buffer.byteLength(JSON.stringify(JSON.stringify(compact.output)))<=774);
+    assert.deepEqual(compact.childOperationIds,childOperationIds.slice(0,16));
+    assert.equal(compact.childOperationIdsTruncated,true);
+    const page=await f.host.invoke(frame(f,'delegated-result','reach_result',{operationId:dispatch.operationId,offset:compact.nextOffset}),{signal:f.signal});
+    assert.equal(page.value.result.text,raw);
+    assert.equal(page.value.result.sha256,compact.sha256);
     assert.deepEqual(await f.host.invoke(call,{signal:f.signal}),receipt);
     await assert.rejects(f.host.invoke({...call,arguments:{objective:'Change the task'}},{signal:f.signal}),/内容已变化/);
     assert.equal(f.reach.operations(f.session.user.id).length,1);
-    assert.equal(f.host.review().records.length,3);
+    assert.equal(f.host.review().records.length,4);
   }finally{f.store.close();f.reach.close();}
 });
 test('large event windows advance on UTF-8 and a too-small read rejects without cancelling the original running operation',async()=>{const f=fixture();try{const op=f.access.submit(randomUUID(),f.target,{kind:'command.run',command:'ledger fixture only'}),node=f.reach.node(f.secret),dispatch=f.reach.claim(node)!;const record=(sequence:number,kind:any,data:any)=>f.reach.record(node,{operationId:op.id,dispatchId:dispatch.dispatchId,payloadHash:dispatch.payloadHash,eventId:randomUUID(),sequence,kind,data});record(1,'received',{});record(2,'running',{});const data={text:'中😀'.repeat(6000)};record(3,'output',data);const expected=Buffer.from(JSON.stringify(data)),at=expected.indexOf(Buffer.from('中'));

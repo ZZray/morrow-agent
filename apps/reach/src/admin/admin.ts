@@ -197,7 +197,9 @@ const RETURN_KEY = 'reach.return';
 function rememberRoute() { try { if (location.hash && location.hash !== '#/devices') sessionStorage.setItem(RETURN_KEY, location.hash); } catch { /* 存不了就回首页 */ } }
 function restoreRoute() {
   let saved: string | null = null; try { saved = sessionStorage.getItem(RETURN_KEY); sessionStorage.removeItem(RETURN_KEY); } catch { saved = null; }
-  if (saved && /^#\/[a-z]+(\/[0-9a-f-]{36})?$/i.test(saved) && (!location.hash || location.hash === '#/devices')) history.replaceState(null, '', `${location.pathname}${location.search}${saved}`);
+  if (!saved || (location.hash && location.hash !== '#/devices')) return;
+  const savedRoute = M.parseRoute(saved);
+  if (/^#\/[a-z]+(\/[0-9a-f-]{36})?$/i.test(saved) || (savedRoute.page === 'desk' && savedRoute.deviceId)) history.replaceState(null, '', `${location.pathname}${location.search}${saved}`);
 }
 function showLogin(reason = '') {
   clearSession(); app.replaceChildren();
@@ -406,9 +408,9 @@ function bignums(entries: [string, number, string][]) {
 }
 
 // ---------- 设备总览 ----------
-function deviceSummary(device: Device) {
+function deviceSummary(device: Device, shortId = '') {
   const state = M.deviceState(device); const beat = M.heartbeatView(device);
-  return [M.deviceStateLabel[state], device.version, beat.effectiveSeconds && state !== 'waiting' ? `心跳 ${beat.effectiveSeconds} 秒` : ''].filter(Boolean).join(' · ');
+  return [shortId, M.deviceStateLabel[state], device.version, beat.effectiveSeconds && state !== 'waiting' ? `心跳 ${beat.effectiveSeconds} 秒` : ''].filter(Boolean).join(' · ');
 }
 function drawDevices() {
   const search = finder('搜索名称、Node ID 或版本', deviceQuery, value => { deviceQuery = value; drawDeviceTiles(); });
@@ -449,7 +451,9 @@ function drawDeviceTiles() {
   if (!shown.length) { const empty = el('div', 'card empty'); empty.append(el('h2', '', '没有符合条件的设备'), el('p', '', '换个筛选条件或搜索词试试。')); tiles.append(empty); return; }
   for (const device of shown) {
     const state = M.deviceState(device); const tile = el('a', 'tile'); tile.href = M.routeHash({ page: 'device', id: device.id }); tile.title = `${device.name} · ${device.id}`;
-    const copyBox = el('span'); copyBox.append(el('b', '', device.name), el('small', '', deviceSummary(device)));
+    const label = M.deviceDisplayLabel(device, devices);
+    const shortId = label.slice(device.name.length + ' · '.length);
+    const copyBox = el('span'); copyBox.append(el('b', '', device.name), el('small', '', deviceSummary(device, shortId)));
     copyBox.append(el('small', '', `最近联系 ${time(device.last_seen)}`));
     tile.append(thumb('devices', M.deviceStateTone[state] === 'ok' ? 'ok' : M.deviceStateTone[state] === 'warn' ? 'warn' : 'muted'), copyBox);
     tiles.append(tile);
@@ -490,9 +494,10 @@ function notificationCard() {
   card.append(list); return card;
 }
 function notificationItem(event: DeviceEvent, before: () => void) {
-  const item = el('button', 'ink-item'); item.type = 'button';
+  const item = el('button', 'ink-item'); item.type = 'button'; item.title = event.nodeId;
   const circle = el('span', 'circle'); circle.append(icon(event.kind === 'reconnected' ? 'refresh' : 'pulse'));
-  const copyBox = el('span'); copyBox.append(el('b', '', M.eventTitle(event)), el('small', '', M.eventDetail(event)));
+  const label = M.deviceDisplayLabel({ id: event.nodeId, name: event.nodeName }, devices);
+  const copyBox = el('span'); copyBox.append(el('b', '', M.eventTitle(event, label)), el('small', '', M.eventDetail(event)));
   const mark = el('i', `mark${event.read ? '' : ' on'}`); mark.title = event.read ? '已读' : '未读';
   item.append(circle, copyBox, mark);
   item.addEventListener('click', () => {
@@ -531,15 +536,21 @@ function drawDevice(id: string) {
   const launch = button('发起操作', () => openSubmit(device.id), 'btn primary', 'play'); launch.title = '发起操作（快捷键 N）';
   if (state === 'revoked' || !kinds.length) { launch.disabled = true; launch.title = state === 'revoked' ? '设备已解绑' : state === 'waiting' ? '等 Node 上线并上报能力后才能发起' : '这台设备尚未声明可从网页发起的能力'; }
   const actions: HTMLElement[] = [iconButton('refresh', '刷新', () => refresh())];
-  if (!device.revoked) actions.push(button('重新配对', () => openPairing(device), 'btn'), button('解绑', () => openUnpair(device), 'btn danger'));
+  if (!device.revoked) {
+    const chat = arrowLinkText({ page: 'desk', id: null, deviceId: device.id }, '在此设备对话');
+    chat.title = device.id;
+    actions.push(button('重新配对', () => openPairing(device), 'btn'), button('解绑', () => openUnpair(device), 'btn danger'), chat);
+  }
   actions.push(launch);
-  const page = header(device.name, { page: 'devices' }, ...actions);
+  const label = M.deviceDisplayLabel(device, devices);
+  const page = header(label, { page: 'devices' }, ...actions);
   if (state === 'waiting') message('已配对，等这台设备上的 Node 首次上报能力。上线后会收到通知。', 'warn');
   if (state === 'revoked') message('这台设备已解绑，不再接收新操作。原操作记录保留。', 'warn');
   const grid = el('div', 'grid');
   // 左：设备资料卡
   const profile = el('section', 'card s3');
-  const head = el('div', 'profile'); head.append(thumb('devices', M.deviceStateTone[state] === 'ok' ? 'ok' : M.deviceStateTone[state] === 'warn' ? 'warn' : 'muted'), el('b', '', device.name), el('small', '', `${device.platform} · ${device.version}`));
+  const name = el('b', '', label); name.title = device.id;
+  const head = el('div', 'profile'); head.append(thumb('devices', M.deviceStateTone[state] === 'ok' ? 'ok' : M.deviceStateTone[state] === 'warn' ? 'warn' : 'muted'), name, el('small', '', `${device.platform} · ${device.version}`));
   const stateBox = el('div', 'inline'); stateBox.style.marginTop = '8px'; stateBox.append(pill(M.deviceStateLabel[state], M.deviceStateTone[state])); head.append(stateBox);
   profile.append(head, el('h3', 'sub-h', '基本信息'), kvList([
     ['Node ID', device.id.slice(0, 8) + '…', true], ['配对主体', user!.username], ['配对次数', `第 ${device.epoch} 次`],
@@ -655,7 +666,10 @@ function drawHeartbeat(card: HTMLElement, device: Device, history: ConfigHistory
 }
 
 // ---------- 操作 ----------
-function deviceName(id: string) { return devices.find(d => d.id === id)?.name ?? id.slice(0, 8); }
+function deviceName(id: string) {
+  const device = devices.find(d => d.id === id);
+  return device ? M.deviceDisplayLabel(device, devices) : id.slice(0, 8);
+}
 function operationRows(list: OperationSummary[], withDevice = true, onMenu?: (event: MouseEvent, op: OperationSummary, row: HTMLElement) => void) {
   const rows = el('div', `rows ${withDevice ? 'ops' : 'ops-own'}`); const head = el('div', 'rows-h');
   (withDevice ? ['操作', '设备', '执行状态', '投递', '发起时间'] : ['操作', '执行状态', '投递', '发起时间']).forEach((label, i) => head.append(el('span', (withDevice ? i === 1 || i === 3 : i === 2) ? 'hide-sm' : i === (withDevice ? 4 : 3) ? 'end' : '', label)));
@@ -668,7 +682,10 @@ function operationRows(list: OperationSummary[], withDevice = true, onMenu?: (ev
     const state = el('span', 'cell'); state.append(pill(M.stateNames[op.execution] ?? op.execution, M.stateTone(op.execution), op.execution === 'running'));
     if (op.cancel_requested && !M.terminalStates.has(op.execution)) state.append(el('small', '', '已请求取消'));
     row.append(name);
-    if (withDevice) row.append(el('span', 'cell hide-sm', deviceName(op.node_id)));
+    if (withDevice) {
+      const target = el('span', 'cell hide-sm', deviceName(op.node_id)); target.title = op.node_id;
+      row.append(target);
+    }
     row.append(state, el('span', 'cell hide-sm muted', M.stateNames[op.delivery] ?? op.delivery), el('span', 'cell muted end', time(op.created_at)));
     rows.append(row);
   }
@@ -1015,7 +1032,7 @@ async function drawOperation(id: string) {
   page.append(track);
   const grid = el('div', 'grid');
   const info = el('section', 'card s4'); info.append(cardHead('记录'));
-  const deviceLink = el('a', 'link', deviceName(op.node_id)); deviceLink.href = M.routeHash({ page: 'device', id: op.node_id });
+  const deviceLink = el('a', 'link', deviceName(op.node_id)); deviceLink.href = M.routeHash({ page: 'device', id: op.node_id }); deviceLink.title = op.node_id;
   info.append(kvList([['设备', deviceLink], ['内容', M.commandSummary(command)], ['原操作 ID', op.id.slice(0, 8) + '…', true], ['请求 ID', op.request_id.slice(0, 8) + '…', true], ['取消', op.cancel_requested ? '已请求（不代表已停止）' : '未请求'], ['发起时间', time(op.created_at)], ['最近更新', time(op.updated_at)]]));
   const ids = el('p', 'hint mono'); ids.style.marginTop = '12px'; ids.append(op.id, copyButton(op.id, '复制原操作 ID')); info.append(ids);
   const artifactsCard = el('section', 'card s8'); grid.append(info, artifactsCard); page.append(grid);
@@ -1102,7 +1119,8 @@ function modal(title: string) {
 }
 function openPairing(device: Device | null) {
   if (document.querySelector('dialog[open]')) return;
-  const dialog = modal(device ? `重新配对「${device.name}」` : '连接一台设备');
+  const dialog = modal(device ? `重新配对「${M.deviceDisplayLabel(device, devices)}」` : '连接一台设备');
+  if (device) dialog.title = device.id;
   dialog.append(el('p', '', device ? '在这台设备的终端运行下面的命令。安装身份会保留；原操作须先结算，否则服务会拒绝更换配对。' : '在目标设备的终端运行下面的命令。配对后，这个账户即可完全控制该设备。'));
   const status = el('p', 'hint'); status.setAttribute('role', 'status');
   const body = el('div', 'vstack'); dialog.append(body, status);
@@ -1154,8 +1172,8 @@ function openChangePin() {
 }
 function openUnpair(device: Device) {
   if (document.querySelector('dialog[open]')) return;
-  const dialog = modal('解绑设备');
-  dialog.append(el('p', '', `解绑「${device.name}」后，停止向这台设备投递新操作。正在执行的操作会收到取消请求；实际结果仍需核对，已发生的效果不会撤销。`));
+  const dialog = modal('解绑设备'); dialog.title = device.id;
+  dialog.append(el('p', '', `解绑「${M.deviceDisplayLabel(device, devices)}」后，停止向这台设备投递新操作。正在执行的操作会收到取消请求；实际结果仍需核对，已发生的效果不会撤销。`));
   const status = el('p', 'hint'); status.setAttribute('role', 'alert'); dialog.append(status);
   const actions = el('div', 'actions'); actions.append(button('保留连接', () => dialog.close(), 'btn ghost'), button('解绑设备', async () => {
     const epoch = generation;
@@ -1182,7 +1200,7 @@ function openSubmit(nodeId: string | null, template?: { kind: WebKind; fields: R
   dialog.append(el('p', '', '操作会投递到所选设备，用该设备已有的能力执行。提交后可在原记录里查看回执与产物。'));
   const form = el('form', 'form');
   const deviceSelect = new Dropdown('目标设备');
-  deviceSelect.setOptions(candidates.map(device => ({ value: device.id, label: device.name, hint: device.online ? undefined : '离线，上线后投递' })), nodeId && candidates.some(d => d.id === nodeId) ? nodeId : candidates[0].id);
+  deviceSelect.setOptions(candidates.map(device => ({ value: device.id, label: M.deviceDisplayLabel(device, devices), hint: device.online ? undefined : '离线，上线后投递' })), nodeId && candidates.some(d => d.id === nodeId) ? nodeId : candidates[0].id);
   const kindSelect = new Dropdown('操作类型');
   const fieldsBox = el('div', 'form'); const idLine = el('p', 'hint');
   const status = el('p', 'notice'); status.setAttribute('role', 'status');
@@ -1195,6 +1213,7 @@ function openSubmit(nodeId: string | null, template?: { kind: WebKind; fields: R
   const resetId = () => { if (unconfirmed) return; requestId = crypto.randomUUID(); idLine.textContent = `请求 ID ${requestId}`; };
   const drawKinds = () => {
     const device = candidates.find(d => d.id === deviceSelect.value)!;
+    deviceSelect.element.title = device.id;
     kindSelect.setOptions(M.availableKinds(device.capabilities).map(kind => ({ value: kind, label: M.kindLabel(kind) })));
     drawFields();
   };
@@ -2080,7 +2099,8 @@ function availabilityRows(stats: Stats, link = true) {
   const box = el('div', 'avail-list');
   for (const item of stats.availability) {
     const row = link ? el('a', 'avail-row') : el('div', 'avail-row'); if (row instanceof HTMLAnchorElement) row.href = M.routeHash({ page: 'device', id: item.nodeId });
-    row.append(el('span', '', item.name), availabilityStrip({ from: stats.from, to: stats.to, since: item.since, offline: item.offline, describe: (a, b) => `离线 ${time(a)} – ${time(b)}（${M.formatDuration(b - a)}）` }), el('b', '', item.since === null ? '无记录' : M.percent(item.ratio)));
+    const name = el('span', '', M.deviceDisplayLabel({ id: item.nodeId, name: item.name }, devices)); name.title = item.nodeId;
+    row.append(name, availabilityStrip({ from: stats.from, to: stats.to, since: item.since, offline: item.offline, describe: (a, b) => `离线 ${time(a)} – ${time(b)}（${M.formatDuration(b - a)}）` }), el('b', '', item.since === null ? '无记录' : M.percent(item.ratio)));
     box.append(row);
   }
   if (!stats.availability.length) box.append(el('p', 'hint', '还没有已配对的设备。'));
@@ -2118,7 +2138,7 @@ function drawStats() {
     const traffic = el('section', 'card s8'); traffic.append(cardHead('数据流量', '按服务端收到的原始内容计'), trafficChart(stats));
     const kinds = el('section', 'card s4'); kinds.append(cardHead('操作类型'), barList('操作类型', stats.kinds.map(k => ({ label: M.kindLabel(k.kind), value: k.count })), countFormat));
     const avail = el('section', 'card s12'); avail.append(cardHead('设备可用性', '绿色为在线，斜纹为离线；按记录到的断线区间计算'), availabilityRows(stats));
-    const ranking = el('section', 'card s12'); ranking.append(cardHead('设备操作排行'), barList('设备操作排行', stats.devices.map(d => ({ label: d.name, value: d.total, href: M.routeHash({ page: 'device', id: d.nodeId }), parts: [{ value: d.succeeded, cls: 'ok', name: '成功' }, { value: d.failed, cls: 'bad', name: '失败或取消' }, { value: d.unknown, cls: 'warn', name: '结果未知' }, { value: d.total - d.succeeded - d.failed - d.unknown, cls: 'b', name: '进行中' }] })), countFormat));
+    const ranking = el('section', 'card s12'); ranking.append(cardHead('设备操作排行'), barList('设备操作排行', stats.devices.map(d => ({ label: M.deviceDisplayLabel({ id: d.nodeId, name: d.name }, devices), value: d.total, href: M.routeHash({ page: 'device', id: d.nodeId }), parts: [{ value: d.succeeded, cls: 'ok', name: '成功' }, { value: d.failed, cls: 'bad', name: '失败或取消' }, { value: d.unknown, cls: 'warn', name: '结果未知' }, { value: d.total - d.succeeded - d.failed - d.unknown, cls: 'b', name: '进行中' }] })), countFormat));
     grid.append(trend, outcome, traffic, kinds, avail, ranking); body.append(grid);
   }).catch(error => { if (view === viewGeneration) { body.replaceChildren(); statsFailure(body, error); } });
 }
