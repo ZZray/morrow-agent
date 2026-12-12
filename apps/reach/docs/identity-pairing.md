@@ -8,6 +8,12 @@
 
 浏览器使用 HttpOnly、Secure、SameSite=Strict Cookie；变更请求还需匹配 public origin 和当前会话 CSRF token。控制器使用 Bearer session token，存入受保护的本地配置，不进入 MCP 工具参数。未认证的代理请求不会因为来自环回地址就被视为已登录。
 
+Reach MCP 在站点返回 `401 authentication_required` 时，自动打开一次性本机 PIN 授权页。操作者在该页确认站点地址并输入 PIN。控制器通过该站点的 PIN 接口登录，将新会话保存到当前 `REACH_CONTROLLER_DIR`。后续 MCP 调用读取新会话。调用方保持原参数和请求 ID，授权流程不会自动重放刚才的设备操作。
+
+本机授权页沿用 Reach 控制台的 PIN 登录样式，跟随系统亮暗主题。字标和样式随本机页面返回，授权页无需请求站点的前端资源。
+
+已有会话的 MCP 沿用其中保存的站点地址。空配置可用 `mcp --server https://nmrkit.ciqtek.com/reach` 指定站点。使用不同站点时配置独立的 `REACH_CONTROLLER_DIR`。这项能力随本机 MCP 进程加载，更新源码后需让客户端重新启动该进程。
+
 登录/配对限流按实际客户端地址分桶。只有精确配置的代理连接地址可提供 X-Reach-Client-IP，入口必须覆盖此头而不透传客户端值；缺失或非 IP 拒绝。其他连接忽略该头。上线时需核验两个公网来源通过同一入口仍分属不同额度。
 
 同一账户可绑定多台 Node，并可建立多个控制器会话。当前不引入角色权限或逐工具审批。不同账户的设备、操作、结果和附件均按已认证账户隔离。

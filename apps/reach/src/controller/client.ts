@@ -1,5 +1,6 @@
 // Copyright (c) Ray Zhang. Shared CLI/MCP client; credentials stay local.
-import { mkdirSync, readFileSync, existsSync, openSync, closeSync, fsyncSync, writeSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, openSync, closeSync, fsyncSync, writeSync, renameSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -30,8 +31,14 @@ export function validateOrigin(server: string, development = false) {
 export function saveConfig(input: ControllerConfig, directory = controllerDirectory()) {
   const config = configSchema.parse(input); validateOrigin(config.server, config.development); protectDirectory(directory);
   const path = join(directory, 'session.json');
-  const fd = openSync(path, 'w', 0o600);
-  try { writeSync(fd, JSON.stringify(config)); fsyncSync(fd); } finally { closeSync(fd); }
+  const temporary = join(directory, `session-${randomUUID()}.tmp`);
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try { writeSync(fd, JSON.stringify(config)); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 export function loadConfig(directory = controllerDirectory()): ControllerConfig {
   const value = configSchema.parse(JSON.parse(readFileSync(join(directory, 'session.json'), 'utf8')));
@@ -40,6 +47,11 @@ export function loadConfig(directory = controllerDirectory()): ControllerConfig 
 export class ApiError extends Error {
   readonly status: number; readonly code: string;
   constructor(status: number, code: string) { super(`Reach HTTP ${status}: ${code}`); this.status = status; this.code = code; }
+}
+export async function loginWithPin(target: Omit<ControllerConfig, 'token'>, pin: string, directory = controllerDirectory()) {
+  const client = new ReachClient({ ...target, token: '' }, directory);
+  const response = await client.request('/api/v1/auth/pin', 'POST', { pin });
+  return configSchema.parse({ ...target, token: response.token });
 }
 export class ReachClient {
   readonly config: ControllerConfig;
@@ -81,7 +93,7 @@ export class ReachClient {
       if (readFileSync(path, 'utf8') !== intent) throw new Error('requestId already belongs to different input; original submission retained');
     }
     try { return await this.request('/api/v1/operations', 'POST', request); }
-    catch (error) { throw new Error(`${error instanceof Error ? error.message : 'Submission failed'}; requestId=${request.requestId}`); }
+    catch (error) { throw new Error(`${error instanceof Error ? error.message : 'Submission failed'}; requestId=${request.requestId}`, { cause: error }); }
   }
   savedRequests() {
     // Reading an original input is explicit; routine discovery never prints it.

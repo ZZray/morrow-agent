@@ -2,7 +2,8 @@
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { identifier, submitSchema, reconciliationSchema, desktopCallSchema, agentContinueSchema, agentProvenanceSchema, agentGuidanceInputSchema } from '../contracts/protocol.ts';
-import { ReachClient } from './client.ts';
+import { ApiError, ReachClient, loadConfig, loginWithPin, saveConfig, validateOrigin } from './client.ts';
+import { openPinAuthorization } from './pin-authorization.ts';
 import { artifactIdentity, downloadArtifact, readArtifactRange } from './artifacts.ts';
 import {agentReviewDecisionSchema} from '../contracts/agent-review.ts';
 import {agentModelStopSchema} from '../contracts/agent-model-stop.ts';
@@ -94,27 +95,105 @@ export async function invoke(client: ReachClient, name: string, args: unknown) {
     }
   }
 }
-export async function serveMcp(client: ReachClient) {
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const output = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
-  for await (const line of lines) {
-    let message: any;
+type McpOptions = {
+  directory: string;
+  server?: string;
+  development?: boolean;
+  openBrowser?: (url: string) => Promise<void>;
+  authorizationTimeoutMs?: number;
+};
+
+export async function serveMcp(
+  { directory, server, development = false, openBrowser, authorizationTimeoutMs }: McpOptions,
+  input: NodeJS.ReadableStream = process.stdin,
+  stream: NodeJS.WritableStream = process.stdout,
+) {
+  let target = server === undefined ? undefined : { server: validateOrigin(server, development), development };
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  const output = (value: unknown) => stream.write(JSON.stringify(value) + '\n');
+  let authorization: Awaited<ReturnType<typeof openPinAuthorization>> | undefined;
+
+  function sessionForCall() {
     try {
-      if (Buffer.byteLength(line) > 2_097_152) throw new Error('frame too large');
-      message = JSON.parse(line);
-    } catch { output({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON-RPC frame' } }); continue; }
-    if (message?.jsonrpc !== '2.0' || typeof message.method !== 'string') { output({ jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid request' } }); continue; }
-    if (message.id === undefined) continue;
-    const reply = (result: unknown) => output({ jsonrpc: '2.0', id: message.id, result });
-    switch (message.method) {
-      case 'initialize': reply({ protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'ry-reach', version: '0.1.0-dev.1' }, instructions: 'Read the target capabilities. Keep request IDs stable across transport retries. unknown results require evidence; never submit a fresh action just to resolve uncertainty.' }); break;
-      case 'ping': reply({}); break;
-      case 'tools/list': reply({ tools: definitions.map(tool => ({ name: tool.name, description: tool.description, inputSchema: z.toJSONSchema(tool.schema), annotations: { readOnlyHint: tool.readOnly, openWorldHint: true } })) }); break;
-      case 'tools/call':
-        try { const result = await invoke(client, message.params?.name, message.params?.arguments); reply(message.params?.name === 'reach_artifact' ? result : { content: [{ type: 'text', text: JSON.stringify(result) }] }); }
-        catch (error) { reply({ isError: true, content: [{ type: 'text', text: error instanceof z.ZodError ? 'Tool arguments do not match the Reach schema' : error instanceof Error ? error.message : 'Reach call failed' }] }); }
-        break;
-      default: output({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
+      const config = loadConfig(directory);
+      if (target && config.server !== target.server) {
+        throw new Error('Saved Reach session targets a different server; use a separate REACH_CONTROLLER_DIR');
+      }
+      target ??= { server: config.server, development: config.development };
+      return config;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      if (!target) throw new Error('Reach server is unknown; set mcp --server to the Reach site or log in first');
+      return { ...target, token: '' };
     }
+  }
+
+  async function authorize(client: ReachClient) {
+    const { server, development } = client.config;
+    if (authorization) return;
+    const page = await openPinAuthorization({
+      server,
+      submitPin: async (pin) => {
+        sessionForCall();
+        const config = await loginWithPin({ server, development }, pin, directory);
+        sessionForCall();
+        saveConfig(config, directory);
+      },
+      openBrowser,
+      timeoutMs: authorizationTimeoutMs,
+    });
+    authorization = page;
+    void page.completed.then(() => {
+      if (authorization === page) authorization = undefined;
+    });
+  }
+
+  try {
+    for await (const line of lines) {
+      let message: any;
+      try {
+        if (Buffer.byteLength(line) > 2_097_152) throw new Error('frame too large');
+        message = JSON.parse(line);
+      } catch { output({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON-RPC frame' } }); continue; }
+      if (message?.jsonrpc !== '2.0' || typeof message.method !== 'string') { output({ jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32600, message: 'Invalid request' } }); continue; }
+      if (message.id === undefined) continue;
+      const reply = (result: unknown) => output({ jsonrpc: '2.0', id: message.id, result });
+      switch (message.method) {
+        case 'initialize': reply({ protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'ry-reach', version: '0.1.0-dev.1' }, instructions: 'Read the target capabilities. Keep request IDs stable across transport retries. Unknown results require evidence; never submit a fresh action just to resolve uncertainty. On authorization_required, let the user complete the local Reach PIN page before retrying.' }); break;
+        case 'ping': reply({}); break;
+        case 'tools/list': reply({ tools: definitions.map(tool => ({ name: tool.name, description: tool.description, inputSchema: z.toJSONSchema(tool.schema), annotations: { readOnlyHint: tool.readOnly, openWorldHint: true } })) }); break;
+        case 'tools/call': {
+          let client: ReachClient | undefined;
+          try {
+            client = new ReachClient(sessionForCall(), directory);
+            const result = await invoke(client, message.params?.name, message.params?.arguments);
+            reply(message.params?.name === 'reach_artifact' ? result : { content: [{ type: 'text', text: JSON.stringify(result) }] });
+          } catch (error) {
+            const failure = error instanceof Error && error.cause instanceof ApiError ? error.cause : error;
+            const detail = error instanceof z.ZodError ? 'Tool arguments do not match the Reach schema' : error instanceof Error ? error.message : 'Reach call failed';
+            if (client && failure instanceof ApiError && failure.status === 401 && failure.code === 'authentication_required') {
+              let browserOpened = false;
+              try {
+                await authorize(client);
+                browserOpened = true;
+              } catch {
+                // The original tool call remains rejected if the local browser cannot open.
+              }
+              const action = browserOpened
+                ? 'Complete authorization in the local Reach PIN page, then make the tool call again with the original arguments.'
+                : 'The local Reach PIN page could not be opened. Sign in using the local Reach Controller.';
+              reply({ isError: true, structuredContent: { code: 'authorization_required', browserOpened },
+                content: [{ type: 'text', text: `${detail}. ${action}` }] });
+            } else {
+              reply({ isError: true, content: [{ type: 'text', text: detail }] });
+            }
+          }
+          break;
+        }
+        default: output({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } });
+      }
+    }
+  } finally {
+    authorization?.close();
   }
 }

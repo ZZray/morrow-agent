@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { identifier } from '../contracts/protocol.ts';
-import { controllerDirectory, loadConfig, saveConfig, validateOrigin, ReachClient } from './client.ts';
+import { controllerDirectory, loadConfig, loginWithPin, saveConfig, validateOrigin, ReachClient } from './client.ts';
 import { invoke, serveMcp } from './mcp.ts';
 import { downloadArtifact, readArtifactRange } from './artifacts.ts';
 
@@ -16,9 +16,9 @@ async function main() {
   if (command === 'login' && values.pin) {
     // 与网页控制台同一个 PIN、同一账户；PIN 只从环境变量读取，不出现在命令行历史里。
     if (!values.server || !process.env.REACH_PIN) throw new Error('login --pin requires --server and REACH_PIN in the process environment');
-    const config = { server: validateOrigin(values.server, values.development), token: '', development: values.development };
-    const response = await new ReachClient(config).request('/api/v1/auth/pin', 'POST', { pin: process.env.REACH_PIN });
-    saveConfig({ ...config, token: response.token }); print({ loggedIn: true, server: config.server }); return;
+    const config = await loginWithPin({ server: values.server, development: values.development }, process.env.REACH_PIN);
+    saveConfig(config);
+    print({ loggedIn: true, server: values.server }); return;
   }
   if (command === 'login') {
     if (!values.server || !values.username || !process.env.REACH_PASSWORD) throw new Error('login requires --server, --username and REACH_PASSWORD in the process environment');
@@ -29,9 +29,13 @@ async function main() {
   if (!command || command === 'help') {
     process.stdout.write('Reach controller: login --server ORIGIN --pin [--development] (REACH_PIN env), login --server ORIGIN --username NAME (REACH_PASSWORD env), logout, nodes, pair-code, protocol, request-id, call INPUT.json, operation ID, agent-task ID, agent-reviews ID, agent-review INPUT.json, agent-guidance ID, agent-guide INPUT.json, agent-continue INPUT.json, agent-provenance INPUT.json, agent-models ID, agent-model-stop INPUT.json, events ID [--after N], artifacts OPERATION_ID, artifact OPERATION_ID ARTIFACT_ID --output NEW_FILE, artifact-range OPERATION_ID ARTIFACT_ID [--offset N --length N], cancel ID, unpair NODE_ID, reconcile INPUT.json, library-list/read/source/propose/validate/review INPUT.json, mcp\n'); return;
   }
-  const directory = controllerDirectory(); const client = new ReachClient(loadConfig(directory), directory);
+  const directory = controllerDirectory();
+  if (command === 'mcp') {
+    await serveMcp({ directory, server: values.server, development: values.development });
+    return;
+  }
+  const client = new ReachClient(loadConfig(directory), directory);
   switch (command) {
-    case 'mcp': await serveMcp(client); return;
     case 'nodes': print(await client.request('/api/v1/nodes')); return;
     case 'node-runtime': print(await client.request(`/api/v1/nodes/${identifier.parse(argument)}/runtime`)); return;
     case 'node-config': { if (!argument) throw new Error('node-config requires an input JSON file'); print(await invoke(client, 'reach_node_config', JSON.parse(readFileSync(argument, 'utf8')))); return; }

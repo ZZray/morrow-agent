@@ -1808,19 +1808,20 @@ function installGuide(configured: boolean | null, selectedOs: ReleaseOs, detecte
 }
 
 // ---------- MCP 接入 ----------
+function controllerMcpConfig(server: string) {
+  const args = ['<Reach 目录>/src/controller/main.ts', 'mcp', '--server', server];
+  if (server.startsWith('http://')) args.push('--development');
+  return `[mcp_servers.reach]\ncommand = "node"\nargs = ${JSON.stringify(args)}`;
+}
+
 function agentBrief(server: string) {
   return `请帮我在这台电脑上接入 Reach MCP，并按下面的约定使用它。
 
 ## 接入
 1. 需要 Node.js 24 和 Reach 源码目录（morrow-agent 仓库的 apps/reach，下称 <Reach 目录>）。不确定目录在哪时先问我。
-2. 在 <Reach 目录> 里登录一次。PIN 由我提供，只通过环境变量传入，不要写进文件、日志或命令历史：
-   $env:REACH_PIN = '<PIN>'
-   node src/controller/main.ts login --server ${server} --pin
-3. 把下面的段落写进 Codex 的 ~/.codex/config.toml（已有 [mcp_servers.reach] 时只更新它），然后提醒我重启 Codex：
-   [mcp_servers.reach]
-   command = "node"
-   args = ["<Reach 目录>/src/controller/main.ts", "mcp"]
-4. 重启后调用 reach_nodes，确认能看到已配对的设备。
+2. 把下面的段落写进 Codex 的 ~/.codex/config.toml（已有 [mcp_servers.reach] 时只更新相关设置），然后提醒我重启 Codex。不同站点各用一个 REACH_CONTROLLER_DIR。
+   ${controllerMcpConfig(server).replaceAll('\n', '\n   ')}
+3. 重启后调用 reach_nodes。需要登录时 Reach MCP 会打开本机授权页，由我在页面输入站点 PIN。授权完成后，通过 reach_nodes 确认已配对设备。
 
 ## 使用约定
 - 先用 reach_nodes 看设备是否在线、声明了哪些能力；只提交设备已声明的能力。
@@ -2028,19 +2029,17 @@ function drawMcp() {
   const agent = el('section', 'card ink s12');
   const agentHint = el('small', '', '');
   agent.append(cardHead('交给 Agent 配置', '', agentHint, button('复制给 Agent', () => copy(brief, ok => { agentHint.textContent = ok ? '已复制，粘贴给 Codex 等 Agent 即可' : '未能访问剪贴板，请展开后手动复制'; }), 'btn accent', 'copy')));
-  agent.append(el('p', 'dl-lead', '复制一段完整说明，里面有登录、写入 MCP 配置、自检和使用约定。粘贴给 Codex，它会自己完成接入；PIN 由你在它询问时提供。'));
+  agent.append(el('p', 'dl-lead', '将说明复制给 Codex。Reach MCP 需要登录时会打开本机授权页，你可以在页面输入站点 PIN。'));
   const preview = el('details', 'chart-table'); preview.append(el('summary', '', '查看要复制的内容'), el('pre', 'codebox', brief)); agent.append(preview);
   const setup = el('section', 'card dl-card s7'); setup.append(cardHead('手动配置'));
   const steps = el('ol', 'steps');
-  const login = `$env:REACH_PIN = '<你的 PIN>'\nnode src/controller/main.ts login --server ${server} --pin`;
-  const config = `[mcp_servers.reach]\ncommand = "node"\nargs = ["<Reach 目录>/src/controller/main.ts", "mcp"]`;
-  for (const text of ['准备 Node.js 24 与 Reach 源码目录（当前开发入口，正式安装版控制器待发布）。', '在 Reach 目录用 PIN 登录一次，凭据保存在本机。', '把 MCP 配置加入 Codex 的 config.toml，重启客户端。']) steps.append(el('li', '', text));
+  const config = controllerMcpConfig(server);
+  for (const text of ['准备 Node.js 24 与 Reach 源码目录。', '把 MCP 配置加入 Codex 的 config.toml，重启客户端。不同站点各用一个 REACH_CONTROLLER_DIR。', '调用 reach_nodes。需要登录时，在自动打开的本机授权页输入站点 PIN。']) steps.append(el('li', '', text));
   setup.append(steps);
-  for (const [label, text] of [['登录命令', login], ['MCP 配置', config]] as const) {
-    const box = el('div', 'evidence'); box.style.marginTop = '16px'; const head = el('div', 'evidence-h'); const hint = el('small', 'hint');
-    head.append(el('h3', '', label), hint, button('复制', () => copy(text, ok => { hint.textContent = ok ? '已复制' : '请手动选择复制'; }), 'btn sm', 'copy'));
-    box.append(head, el('pre', 'codebox', text)); setup.append(box);
-  }
+  const configBox = el('div', 'evidence'); configBox.style.marginTop = '16px';
+  const configHead = el('div', 'evidence-h'); const configHint = el('small', 'hint');
+  configHead.append(el('h3', '', 'MCP 配置'), configHint, button('复制', () => copy(config, ok => { configHint.textContent = ok ? '已复制' : '请手动选择复制'; }), 'btn sm', 'copy'));
+  configBox.append(configHead, el('pre', 'codebox', config)); setup.append(configBox);
   const side = el('div', 'stack s5');
   const status = el('section', 'card'); status.append(cardHead('登录方式'));
   status.append(kvList([['网页控制台', 'PIN'], ['本机控制器', '同一个 PIN'], ['对应账户', user!.username]]));
