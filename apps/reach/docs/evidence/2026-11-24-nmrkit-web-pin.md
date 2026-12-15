@@ -179,3 +179,16 @@ GitHub 和 Gitee 上的 `reach-worker-agent-v0.1.17` 都指向 `eb82c402ae933336
 Ray 通过本站提供 `/srv/reach-downloads/reach-worker-agent-v0.1.17/` 下的文件。nmrkit 使用 `ciqtek-update-dev/reach/releases/reach-worker-agent-v0.1.17/`。Ray 服务账号和 nmrkit 服务器分别完整回读三件套，两端大小和摘要一致。两站原清单备份为 `/root/reach-catalog-6637ac4-<站点>.json`。切换后用实际服务读取函数核对 0.1.17 排首位，原六条发行记录保留，并复跑两站 Desk 检索、读取与删除测试。
 
 RyDev 从 Ray 自动升级并通过本机回执和站点心跳复核，见[设备记录](2026-11-24-rydev-service-update.md)。12:40（台北时间），nmrkit 两台在线 Windows 设备中，一台已从 0.1.15 回报 0.1.17，另一台仍回报 0.1.15。两台设备的本机安装回执未检查，尚不能判定后者未升级的原因。
+
+## 2026-12-15 设备管理与配对命名
+
+[设备管理](../knowledge/product-decisions.md#device-management-20261215)的源码提交为 `c6874ec9163e1c552039af840ee48775ff85e718`，GitHub 和 Gitee 的 main 均已核对。Node 24.24.0 在隔离目录完成服务与前端类型检查，9 份针对性测试通过 66 项。Chrome 用同名模拟设备验证配对后命名、右键与更多菜单、置顶、禁用、启用、筛选、移除和移回。Windows Worker 保持 0.1.17。
+
+两站从 `20261212-6637ac4-memory` 切到 `/opt/reach/releases/20261215-c6874ec-devices`。上版网页未采用 `ba902b6` 的 MCP 接入说明。本次在发布目录仅对 `src/admin/admin.ts` 保留原站说明，用 `ba902b6` 到 `4bbc977` 的该文件差异还原，统一 LF。原版编译结果与两站旧 admin.js 摘要一致，保留原说明的新版再次通过 Chrome 验证。两站新 admin.js 的 SHA-256 均为 `d7c9851770d1abe71cd135f3967e73e46eb69c0fa929e72014d2e39f8fdbd407`。未改登录配置、更新目录或对话侧车。
+
+| 站点 | 停服备份 | 启动 PID | 用户、设备、操作、操作事件、对话、回合 |
+|---|---|---|---|
+| Ray | `/root/reach-backup-c6874ec-20261215-ray` | 2145277 | 1、2、6、43、1、3 |
+| nmrkit | `/root/reach-backup-c6874ec-20261215-nmrkit` | 3216854 | 1、3、24、420、4、5 |
+
+切换前没有待投递或执行中的操作、对话。两站备份数据库 quick_check 均通过，表内计数在切换前后相同。两站运行目录和四个回环页面资源摘要已核对，公网健康接口均返回 200，匿名身份查询均返回 401。Ray 入口按预期跳转登录，nmrkit 入口返回 200。nmrkit 两台同名设备仍在线。未在生产设备上执行改名、禁用或移除。若需回滚，先核对禁用状态和排队操作，避免旧服务恢复投递。
