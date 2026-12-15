@@ -16,6 +16,7 @@ import type {Step} from './desk-steps.js';
 import {AgentPanel,applyGuidance} from './desk-agent.js';
 import type {Guidance} from './desk-agent.js';
 import {contextMenuPoint,placeFloatingMenu} from './desk-menu.js';
+import {displayDevice} from './model.js';
 import {deviceDisplayLabel,parseRoute,routeHash} from './model.js';
 
 interface User {id:string;username:string;csrf:string}
@@ -24,7 +25,7 @@ interface Conversation extends SettlementView {id:string;title:string;created_at
 interface ProviderModelItem {id:string;imageInput?:boolean;contextWindow?:number;maxOutput?:number}
 interface ProviderGroup {id:string;name:string;models:ProviderModelItem[]}
 interface ModelSettingsView {providers:ProviderGroup[];desk:{running:{model:string}|null;enabled:{model:string}|null}}
-interface DeviceNode {id:string;name:string;platform:string;epoch:number;online:boolean;revoked:number}
+interface DeviceNode {disabled?:number;id:string;name:string;platform:string;epoch:number;online:boolean;revoked:number}
 interface Target {nodeId:string;epoch:number;cwd:string;name?:string;platform?:string}
 interface DeviceOperation {operationId:string;nodeId:string;epoch:number;execution:string;delivery:string;cancelRequested:boolean}
 interface Turn {id:string;conversationId:string;content:string;status:string;steps?:Step[];skills?:{id:string;name:string}[];attachments?:AttachmentMeta[];output:string;reason:string|null;cancelRequested:boolean;createdAt?:number;guidance?:Guidance[];taskId?:string;runId?:string;observationLost?:boolean;revision?:number;target?:Target|null;deviceCalls?:{operation:DeviceOperation|null}[];operations?:DeviceOperation[];images?:ImageView[]}
@@ -376,7 +377,7 @@ function setDeviceTools(enabled:boolean,persist=true){
   if(persist)saveBoolOpt(OPT_TOOLS_KEY,enabled);
 }
 function chooseTarget(value:string){
-  const node=devices.find(n=>n.id+'@'+n.epoch===value&&!n.revoked);
+  const node=devices.find(n=>n.id+'@'+n.epoch===value&&!n.revoked&&!n.disabled);
   if(value&&!node)return;
   const previous=currentTarget();
   const remembered=node?(previous?.nodeId===node.id?previous.cwd:readNodeCwd(node.id)):'';
@@ -408,7 +409,7 @@ async function refreshDevices(){
   }
   if(token!==deviceSequence)return;
   deviceListStatus='ready';
-  devices=result.nodes;
+  devices=result.nodes.map(displayDevice);
   if(entryNodeId&&!targets.has('new')){
     const node=devices.find(n=>n.id===entryNodeId&&!n.revoked);
     if(node){
@@ -466,7 +467,7 @@ function drawTarget(){
     cloud.firstElementChild!.append(el('b','','云端直接对话'),el('small','','不使用远程设备，仅云端模型与记忆'));
     cloud.addEventListener('click',()=>chooseTarget(''));
     rows.push(cloud);
-    for(const n of devices.filter(item=>!item.revoked)){
+    for(const n of devices.filter(item=>!item.revoked&&!item.disabled)){
       const active=target?.nodeId===n.id&&target.epoch===n.epoch;
       const row=el('button','dev-row'+(active?' active':''));row.type='button';row.title=n.id;row.setAttribute('aria-pressed',String(active));
       const main=el('span','dev-row-main'),savedCwd=active?target!.cwd:readNodeCwd(n.id);
@@ -493,6 +494,10 @@ function drawTreeBlock(forceReload:boolean){
     treeHandle?.dispose();treeHandle=null;treeKey='';treeWrap.replaceChildren();
     treeHint.hidden=false;treeHint.textContent='在上方选择一台设备后，可按该机器显示并浏览项目目录。';
     return;
+  }
+  if(node.disabled){
+    treeHandle?.dispose();treeHandle=null;treeKey='';treeWrap.replaceChildren();
+    treeHint.hidden=false;treeHint.textContent='设备已禁用，请先启用设备。';return;
   }
   if(!target.cwd.trim()){
     treeHandle?.dispose();treeHandle=null;treeKey='';treeWrap.replaceChildren();
@@ -782,7 +787,7 @@ function openCreateWorkspaceDialog(){
   const nameField=el('input');nameField.maxLength=80;nameField.required=true;nameField.placeholder='例如：后端排查 / 前端重构';nameField.value='';
   const devSelect=el('select');
   devSelect.append(new Option('云端直接对话（不绑定设备）',''));
-  for(const n of devices.filter(item=>!item.revoked)){
+  for(const n of devices.filter(item=>!item.revoked&&!item.disabled)){
     const option=new Option(`${deviceDisplayLabel(n,devices)}（${n.platform} · ${n.online?'在线':'离线'}）`,n.id);
     option.title=n.id;devSelect.append(option);
   }
@@ -974,6 +979,7 @@ function targetBlockReason():string{
   if(!target)return '';
   if(deviceListStatus==='loading')return '正在核对目标设备。';
   if(!devices.some(n=>n.id===target.nodeId&&n.epoch===target.epoch&&!n.revoked))return '无法确认设备的当前配对。请打开执行目标，刷新设备列表后重新选择。';
+  if(devices.some(n=>n.id===target.nodeId&&n.disabled))return '设备已禁用。请先启用设备或重新选择执行目标。';
   if(!target.cwd.trim())return '请打开执行目标，填写设备上的绝对工作目录后再发送。';
   if(entryNodeId&&!historyLoaded)return '会话列表尚未就绪。读取失败时可点击刷新历史。';
   return '';

@@ -199,6 +199,8 @@ export function reachServer(options: Options) {
           sessionValid: () => { try { return store.session(user.token).id === user.id; } catch { return false; } }, body: () => body(request),devices:deskDevices(store,user.id) });
       }
       if (method === 'POST' && route === '/api/v1/pairing-codes') { const user = actor(request, true); return send(response, 201, store.createPairing(user.id)); }
+      const pairingStatus = route.match(/^\/api\/v1\/pairing-codes\/([^/]+)$/);
+      if (method === 'GET' && pairingStatus) return send(response, 200, store.pairingStatus(actor(request).id, identifier.parse(pairingStatus[1])));
       if (method === 'POST' && route === '/api/v1/node/pair') {
         requireCondition(!request.headers.origin, 403, 'native_client_required', '配对需要使用本机 Reach CLI');
         rate.take(`pair:${clientAddress(request)}`);
@@ -288,6 +290,16 @@ export function reachServer(options: Options) {
       const releaseFile = route.match(/^\/api\/v1\/releases\/files\/([^/]+)\/([^/]+)$/);
       if (method === 'GET' && releaseFile) { actor(request); return await serveReleaseFile(options.releaseManifest, options.releaseAssetDir, releaseFile[1], releaseFile[2], response); }
       const revoke = route.match(/^\/api\/v1\/nodes\/([^/]+)\/unpair$/);
+      const manageRoute = route.match(/^\/api\/v1\/nodes\/([^/]+)\/manage$/);
+      if (method === 'POST' && manageRoute) {
+        const user = actor(request, true);
+        const epoch = z.number().int().positive();
+        const change = z.union([
+          z.strictObject({ epoch, action: z.literal('rename'), alias: z.string().trim().max(48).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u) }),
+          z.strictObject({ epoch, action: z.enum(['pin','unpin','disable','enable','remove','restore']) }),
+        ]).parse(await body(request));
+        return send(response, 200, store.manageNode(user.id, identifier.parse(manageRoute[1]), change));
+      }
       if (method === 'POST' && revoke) { store.revoke(actor(request, true).id, identifier.parse(revoke[1])); return send(response, 200, { unpaired: true }); }
       const nodeRuntimeRoute = route.match(/^\/api\/v1\/nodes\/([^/]+)\/(runtime|config)$/);
       if (nodeRuntimeRoute) {

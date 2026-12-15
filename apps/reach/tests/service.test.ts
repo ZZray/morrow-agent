@@ -132,6 +132,81 @@ test('pairing retry survives a lost response; consumed code and changed attempt 
   } finally { await f.cleanup(); }
 });
 
+test('pairing status identifies the exact same-name device, protects ownership and keeps its alias across restart', async () => {
+  const f = await fixture();
+  try {
+    const user = f.store.session(f.token).id;
+    const a = f.store.createPairing(user), b = f.store.createPairing(user);
+    const status = async (id: string) => (await f.api('/api/v1/pairing-codes/' + id, 'GET', undefined, f.token)).data;
+    const input = (code: string) => ({ ...f.pairInput, code, installationId: randomUUID(), attemptId: randomUUID(), installationSecret: randomBytes(32).toString('base64url') });
+    const other = f.store.pair(input(b.code));
+    assert.equal((await status(a.statusId)).state, 'pending');
+    const first = input(a.code), bound = f.store.pair(first);
+    assert.deepEqual(f.store.pair(first), bound);
+    assert.equal((await status(a.statusId)).device.id, bound.nodeId);
+    assert.equal((await status(b.statusId)).device.id, other.nodeId);
+    const pending = f.store.createPairing(user);
+    f.store.now = () => pending.expiresAt + 1000;
+    f.store.createPairing(user);
+    assert.equal((await status(pending.statusId)).state, 'expired');
+    assert.equal((await status(a.statusId)).device.id, bound.nodeId);
+    f.store.now = Date.now;
+    const path = `/api/v1/nodes/${bound.nodeId}/manage`;
+    const rename = (alias: string) => f.api(path, 'POST', { action: 'rename', alias, epoch: 1 }, f.token);
+    assert.equal((await rename('  3 号机  ')).status, 200);
+    assert.equal((await rename('a'.repeat(49))).status, 400);
+    assert.equal((await rename('a\nb')).status, 400);
+    assert.equal((await f.api(path, 'POST', { action: 'pin', epoch: 1 }, f.token)).status, 200);
+    await f.reopen();
+    const top = (await f.api('/api/v1/overview', 'GET', undefined, f.token)).data.nodes[0];
+    assert.equal(top.id, bound.nodeId); assert.equal(top.alias, '3 号机'); assert.equal(top.name, first.name);
+    assert.equal((await rename('')).status, 200);
+    assert.equal((await status(a.statusId)).device.alias, null);
+    await rename('Lab');
+    const again = { ...first, attemptId: randomUUID(), code: f.store.createPairing(user).code };
+    f.store.pair(again, first.installationSecret);
+    assert.equal(f.store.ownedNode(user, bound.nodeId).alias, 'Lab');
+    assert.equal((await status(a.statusId)).state, 'superseded');
+    assert.equal((await rename('stale')).status, 409);
+    const next = randomUUID();
+    f.store.db.prepare('INSERT INTO users SELECT ?,?,?,password_hash FROM users LIMIT 1').run(next, 'new-account', 'dummy');
+    assert.deepEqual(f.store.pairingStatus(next, b.statusId), { state: 'expired' });
+    f.store.pair({ ...again, attemptId: randomUUID(), code: f.store.createPairing(next).code }, first.installationSecret);
+    assert.equal(f.store.ownedNode(next, bound.nodeId).alias, null);
+    assert.equal((await rename('wrong owner')).status, 404);
+  } finally { await f.cleanup(); }
+});
+
+test('disable pauses queued work and config but keeps heartbeat and prior receipts, removal unpairs without erasing history', async () => {
+  const f = await fixture();
+  try {
+    const path = `/api/v1/nodes/${f.nodeId}`;
+    const manage = (action: string) => f.api(path + '/manage', 'POST', { action, epoch: 1 }, f.token);
+    const poll = async () => (await f.api('/api/v1/node/poll', 'POST', { version: 'test', capabilities: ['command.run'] }, f.installationSecret)).data;
+    const { input, operation } = await f.enqueue();
+    const config = () => f.api(path + '/config', 'POST', { requestId: randomUUID(), heartbeatIntervalSeconds: 90 }, f.token);
+    assert.equal((await config()).status, 200);
+    assert.equal((await f.api(path + '/manage', 'POST', { action: 'rename', alias: '示例', epoch: 1 }, f.token)).status, 200);
+    assert.equal((await f.api('/api/v1/operations?q=' + encodeURIComponent('示例'), 'GET', undefined, f.token)).data.total, 1);
+    assert.equal((await manage('disable')).status, 200);
+    assert.equal((await f.api('/api/v1/operations', 'POST', input, f.token)).data.id, operation.id);
+    assert.equal((await f.api('/api/v1/operations', 'POST', { ...input, requestId: randomUUID() }, f.token)).status, 409);
+    assert.equal((await config()).status, 409);
+    const paused = await poll();
+    assert.equal(paused.operation, null); assert.equal(paused.desiredConfig, null);
+    assert.equal((await manage('enable')).status, 200);
+    const running = await poll();
+    assert.equal(running.operation.operationId, operation.id); assert.equal(running.desiredConfig.heartbeatIntervalSeconds, 90);
+    assert.equal((await manage('remove')).status, 200);
+    assert.equal((await manage('enable')).status, 409);
+    assert.equal((await f.api(path + '/runtime', 'GET', undefined, f.token)).data.removed, 1);
+    assert.equal((await manage('restore')).status, 200);
+    const restored = (await f.api(path + '/runtime', 'GET', undefined, f.token)).data;
+    assert.equal(restored.removed, 0); assert.equal(restored.revoked, 1);
+    assert.equal((await f.api('/api/v1/operations/' + operation.id, 'GET', undefined, f.token)).status, 200);
+  } finally { await f.cleanup(); }
+});
+
 test('concurrent claims deliver once, duplicate submission returns original, changed input is rejected', async () => {
   const f = await fixture();
   try {

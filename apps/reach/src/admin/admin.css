@@ -163,6 +163,14 @@ label.check { display: flex; align-items: center; gap: 8px; font-size: 13px; col
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--gap); }
 .tile { display: flex; align-items: center; gap: 14px; min-height: clamp(72px, 6.3vw, 88px); padding: clamp(12px, 1.15vw, 16px) clamp(14px, 1.3vw, 18px); border-radius: clamp(22px, 2vw, 28px); background: var(--card); box-shadow: inset 0 0 0 1px var(--card-edge); backdrop-filter: blur(18px); transition: background-color 120ms; }
 .tile:hover { background: var(--solid); }
+.device-tile { position: relative; min-width: 0; }
+.device-tile .tile { height: 100%; padding-right: 40px; gap: 10px; }
+.device-more { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); width: 32px; height: 36px; border: 0; border-radius: 12px; color: var(--text-2); background: transparent; font-size: 20px; cursor: pointer; }
+.device-more:hover, .device-more:focus-visible { background: var(--well-2); color: var(--text); }
+.device-tile .device-flags { color: var(--text); font-weight: 500; }
+.ctx-menu .ctx-note, dialog h2 { overflow-wrap: anywhere; }
+.chips.device-filters { flex-wrap: wrap; border-radius: 20px; }
+@media (max-width: 540px) { .device-filters .chip { padding: 0 9px; } }
 .tile > span:not(.thumb) { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.4; }
 .tile b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(15px, 1.2vw, 17px); font-weight: 400; color: var(--text); }
 .tile small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }

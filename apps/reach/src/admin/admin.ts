@@ -55,7 +55,8 @@ let notice: HTMLDivElement | null = null;
 let top: HTMLElement | null = null;
 let main: HTMLElement | null = null;
 let refreshTimer = 0;
-let pairing: { code: string; expiresAt: number } | null = null;
+type PairingCode = { code: string; expiresAt: number; statusId: string };
+type AliasTarget = Pick<Device, 'id' | 'name' | 'originalName' | 'alias' | 'epoch'>;
 
 // ---------- 小工具 ----------
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string): HTMLElementTagNameMap[K] {
@@ -71,6 +72,8 @@ const iconPaths: Record<string, string[]> = {
   bell: ['M6 16V11a6 6 0 0 1 12 0v5l2 2H4z', 'M10 21h4'],
   search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M20 20l-4-4'],
   plus: ['M12 5v14', 'M5 12h14'],
+  pin: ['M8 3h8l-1 7 4 4v1H5v-1l4-4z', 'M12 15v6'],
+  pause: ['M8 5v14', 'M16 5v14'],
   bolt: ['M13 2L4 14h7l-1 8 9-12h-7z'],
   close: ['M6 6l12 12', 'M18 6L6 18'],
   refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
@@ -181,7 +184,7 @@ function dismiss(node: HTMLElement) {
 function closeOpCtxMenu() { if (!opCtxMenu) return; opCtxMenu.remove(); opCtxMenu = null; }
 function closePopovers() { closeOpCtxMenu(); document.querySelectorAll<HTMLElement>('.popover:not([data-leaving])').forEach(dismiss); }
 function clearSession() {
-  generation++; viewGeneration++; refreshSequence++; operationPageSequence++; user = null; devices = []; operations = []; operationPageData = null; unresolvedCount = 0; updatedAt = 0; pairing = null;
+  generation++; viewGeneration++; refreshSequence++; operationPageSequence++; user = null; devices = []; operations = []; operationPageData = null; unresolvedCount = 0; updatedAt = 0;
   deviceEvents = []; eventCursor = null; unreadCount = 0; eventsAvailable = true; top = null; main = null; notice = null;
   clearInterval(refreshTimer); refreshTimer = 0; closePopovers();
   document.querySelectorAll('dialog').forEach(dialog => { dialog.close(); dialog.remove(); });
@@ -388,7 +391,7 @@ async function refresh(redraw = true) {
   try {
     const snapshot = await api<{ nodes: Device[]; operations: OperationSummary[]; unresolvedCount: number }>('/overview');
     if (epoch !== generation || sequence !== refreshSequence) return;
-    devices = snapshot.nodes; operations = snapshot.operations; unresolvedCount = snapshot.unresolvedCount; updatedAt = Date.now();
+    devices = snapshot.nodes.map(M.displayDevice); operations = snapshot.operations; unresolvedCount = snapshot.unresolvedCount; updatedAt = Date.now();
     if (redraw) render(); else drawTop();
   } catch (error) { if (epoch === generation && sequence === refreshSequence) throw error; }
 }
@@ -413,10 +416,10 @@ function deviceSummary(device: Device, shortId = '') {
   return [shortId, M.deviceStateLabel[state], device.version, beat.effectiveSeconds && state !== 'waiting' ? `心跳 ${beat.effectiveSeconds} 秒` : ''].filter(Boolean).join(' · ');
 }
 function drawDevices() {
-  const search = finder('搜索名称、Node ID 或版本', deviceQuery, value => { deviceQuery = value; drawDeviceTiles(); });
+  const search = finder('搜索别名、电脑名、Node ID 或版本', deviceQuery, value => { deviceQuery = value; drawDeviceTiles(); });
   const page = header(`你好，${user!.username}`, null, iconButton('refresh', '刷新', () => refresh()), button('连接设备', () => openPairing(null), 'btn primary', 'plus'));
   if (!updatedAt) { page.append(el('p', 'muted', '正在读取设备…')); return; }
-  const count = (state: M.DeviceState) => devices.filter(d => M.deviceState(d) === state).length;
+  const count = (state: M.DeviceFilter) => M.filterDevices(devices, state, '').length;
   const active = devices.filter(d => !d.revoked).length;
   const hero = el('div', 'hero');
   if (devices.length) hero.append(segbar([['在线', count('online'), 'ink'], ['等 Node 上线', count('waiting'), 'accent'], ['离线', count('offline'), 'hatch-part'], ['已解绑', count('revoked'), 'line']]));
@@ -426,7 +429,14 @@ function drawDevices() {
   if (!devices.length) { page.append(firstDeviceEmpty()); }
   else {
     const toolbar = el('div', 'toolbar');
-    toolbar.append(chips<M.DeviceFilter>([['all', '全部', devices.length], ['online', '在线', count('online')], ['offline', '离线', count('offline')], ['waiting', '等上线', count('waiting')], ['revoked', '已解绑', count('revoked')]], deviceFilter, value => { deviceFilter = value; render(); }), el('span', 'grow'), search.box);
+    const filters: [M.DeviceFilter, string, number][] = [
+      ['all', '全部', count('all')], ['pinned', '置顶', count('pinned')], ['online', '在线', count('online')],
+      ['offline', '离线', count('offline')], ['waiting', '等上线', count('waiting')], ['disabled', '已禁用', count('disabled')],
+      ['revoked', '已解绑', count('revoked')], ['removed', '已移除', count('removed')],
+    ];
+    const tabs = chips(filters, deviceFilter, value => { deviceFilter = value; render(); });
+    tabs.classList.add('device-filters');
+    toolbar.append(tabs, el('span', 'grow'), search.box);
     const tiles = el('div', 'tiles'); tiles.setAttribute('aria-label', '设备');
     page.append(toolbar, tiles); drawDeviceTiles();
     if (deviceQuery) requestAnimationFrame(() => { search.input.focus(); search.input.setSelectionRange(deviceQuery.length, deviceQuery.length); });
@@ -454,10 +464,76 @@ function drawDeviceTiles() {
     const label = M.deviceDisplayLabel(device, devices);
     const shortId = label.slice(device.name.length + ' · '.length);
     const copyBox = el('span'); copyBox.append(el('b', '', device.name), el('small', '', deviceSummary(device, shortId)));
+    if (device.alias) copyBox.append(el('small', '', device.originalName));
+    else if (shortId && !device.revoked) copyBox.append(el('small', '', '同名设备 · 点开设置别名'));
     copyBox.append(el('small', '', `最近联系 ${time(device.last_seen)}`));
+    const flags = [device.pinned && '置顶', device.disabled && '已禁用', device.removed && '已移除'].filter(Boolean);
+    if (flags.length) copyBox.prepend(el('small', 'device-flags', flags.join(' · ')));
     tile.append(thumb('devices', M.deviceStateTone[state] === 'ok' ? 'ok' : M.deviceStateTone[state] === 'warn' ? 'warn' : 'muted'), copyBox);
-    tiles.append(tile);
+    const wrap = el('div', 'device-tile');
+    const more = el('button', 'device-more', '⋯'); more.type = 'button';
+    more.setAttribute('aria-label', `管理「${M.deviceDisplayLabel(device, devices)}」`); more.setAttribute('aria-haspopup', 'menu');
+    more.addEventListener('click', event => openDeviceMenu(event, device, more));
+    wrap.addEventListener('contextmenu', event => openDeviceMenu(event, device, more));
+    wrap.append(tile, more); tiles.append(wrap);
   }
+}
+type DeviceAction = 'pin' | 'unpin' | 'disable' | 'enable' | 'remove' | 'restore';
+const actionLabels = { pin: '置顶', unpin: '取消置顶', disable: '禁用', enable: '启用', remove: '移除设备', restore: '移回列表' };
+function openDeviceMenu(event: MouseEvent, device: Device, trigger: HTMLElement) {
+  event.preventDefault(); event.stopPropagation(); closeOpCtxMenu();
+  const menu = el('div', 'ctx-menu'); menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', '设备菜单');
+  const item = (label: string, symbol: string, action: () => void, danger = false) => {
+    const entry = button(label, () => { closeOpCtxMenu(); action(); }, danger ? 'ctx-item danger' : 'ctx-item', symbol);
+    entry.setAttribute('role', 'menuitem'); menu.append(entry);
+  };
+  const manage = (action: DeviceAction, symbol: string) => item(actionLabels[action], symbol, () => manageDevice(device, action), action === 'remove');
+  menu.append(el('p', 'ctx-note', `${device.name} · ${device.id.slice(0, 8)}`));
+  item('打开详情', 'arrow', () => navigate({ page: 'device', id: device.id }));
+  if (!device.revoked) {
+    item('重命名', 'file-edit', () => openAlias(device));
+    manage(device.pinned ? 'unpin' : 'pin', 'pin');
+    manage(device.disabled ? 'enable' : 'disable', device.disabled ? 'play' : 'pause');
+  }
+  item('复制设备 ID', 'copy', () => copy(device.id, ok => message(ok ? '设备 ID 已复制。' : '复制失败，请在详情页手动复制。', ok ? 'ok' : 'warn')));
+  menu.append(el('div', 'ctx-sep'));
+  if (device.removed) manage('restore', 'back');
+  else manage('remove', 'trash');
+  menu.addEventListener('keydown', e => {
+    const entries = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'));
+    const index = entries.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'Escape' || e.key === 'Tab') { closeOpCtxMenu(); trigger.focus(); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault(); entries[(index + (e.key === 'ArrowDown' ? 1 : -1) + entries.length) % entries.length].focus();
+  });
+  showContextMenu(menu, event, trigger);
+}
+function manageDevice(device: Device, action: DeviceAction) {
+  const save = async () => {
+    await api(`/nodes/${device.id}/manage`, 'POST', { epoch: device.epoch, action });
+    try { await refresh(); }
+    catch { message('设备状态已保存，请手动刷新列表。', 'warn'); return; }
+    const result = { pin: '已置顶', unpin: '已取消置顶', disable: '已禁用', enable: '已启用', remove: '已移至「已移除」', restore: '已移回「已解绑」，重新配对后才能使用' };
+    message(`「${M.deviceDisplayLabel(device, devices)}」${result[action]}。`, 'ok');
+  };
+  if (action === 'pin' || action === 'unpin' || action === 'restore') {
+    void save().catch(error => { if (!(error instanceof StaleRequest)) message(error.message, 'error'); });
+    return;
+  }
+  const dialog = modal(`${actionLabels[action]}「${M.deviceDisplayLabel(device, devices)}」？`);
+  const note = action === 'disable' ? '暂停新操作和排队中的任务。设备仍会报心跳，已投递的操作可能继续执行。'
+    : action === 'enable' ? '恢复接收新操作，之前排队的任务和配置将继续投递。'
+    : (device.revoked ? '' : '同时解绑设备，取消排队任务，并请求停止进行中的操作。已产生的效果不会撤销。') + '保留历史记录。可从「已移除」移回列表，使用前需重新配对。';
+  const status = el('p', 'notice error'); status.setAttribute('role', 'alert');
+  const actions = el('div', 'actions');
+  const cancel = button('取消', () => dialog.close(), 'btn ghost');
+  const confirm = button(actionLabels[action], async () => {
+    cancel.disabled = true;
+    try { await save(); dialog.close(); }
+    catch (error) { cancel.disabled = false; if (error instanceof Error) status.textContent = error.message; }
+  }, action === 'remove' ? 'btn danger solid' : 'btn primary');
+  dialog.addEventListener('cancel', event => { if (confirm.disabled) event.preventDefault(); });
+  actions.append(cancel, confirm); dialog.append(el('p', '', note), status, actions); dialog.showModal();
 }
 function onlineGauge(online: number, offline: number, waiting: number) {
   const card = el('section', 'card s4'); card.append(cardHead('在线率'));
@@ -496,7 +572,7 @@ function notificationCard() {
 function notificationItem(event: DeviceEvent, before: () => void) {
   const item = el('button', 'ink-item'); item.type = 'button'; item.title = event.nodeId;
   const circle = el('span', 'circle'); circle.append(icon(event.kind === 'reconnected' ? 'refresh' : 'pulse'));
-  const label = M.deviceDisplayLabel({ id: event.nodeId, name: event.nodeName }, devices);
+  const label = deviceName(event.nodeId, event.nodeName);
   const copyBox = el('span'); copyBox.append(el('b', '', M.eventTitle(event, label)), el('small', '', M.eventDetail(event)));
   const mark = el('i', `mark${event.read ? '' : ' on'}`); mark.title = event.read ? '已读' : '未读';
   item.append(circle, copyBox, mark);
@@ -535,24 +611,33 @@ function drawDevice(id: string) {
   const state = M.deviceState(device); const kinds = M.availableKinds(device.capabilities);
   const launch = button('发起操作', () => openSubmit(device.id), 'btn primary', 'play'); launch.title = '发起操作（快捷键 N）';
   if (state === 'revoked' || !kinds.length) { launch.disabled = true; launch.title = state === 'revoked' ? '设备已解绑' : state === 'waiting' ? '等 Node 上线并上报能力后才能发起' : '这台设备尚未声明可从网页发起的能力'; }
+  if (device.disabled) { launch.disabled = true; launch.title = '设备已禁用'; }
   const actions: HTMLElement[] = [iconButton('refresh', '刷新', () => refresh())];
   if (!device.revoked) {
     const chat = arrowLinkText({ page: 'desk', id: null, deviceId: device.id }, '在此设备对话');
     chat.title = device.id;
-    actions.push(button('重新配对', () => openPairing(device), 'btn'), button('解绑', () => openUnpair(device), 'btn danger'), chat);
+    actions.push(button('重新配对', () => openPairing(device), 'btn'), button('解绑', () => openUnpair(device), 'btn danger'));
+    if (!device.disabled) actions.push(chat);
   }
   actions.push(launch);
   const label = M.deviceDisplayLabel(device, devices);
   const page = header(label, { page: 'devices' }, ...actions);
   if (state === 'waiting') message('已配对，等这台设备上的 Node 首次上报能力。上线后会收到通知。', 'warn');
-  if (state === 'revoked') message('这台设备已解绑，不再接收新操作。原操作记录保留。', 'warn');
+  if (device.disabled) message('设备已禁用，暂停投递任务。启用后将继续投递。', 'warn');
+  if (device.removed) message('已移除，历史记录保留。移回列表后仍需重新配对。', 'warn');
+  else if (state === 'revoked') message('这台设备已解绑，不再接收新操作。原操作记录保留。', 'warn');
   const grid = el('div', 'grid');
   // 左：设备资料卡
   const profile = el('section', 'card s3');
   const name = el('b', '', label); name.title = device.id;
   const head = el('div', 'profile'); head.append(thumb('devices', M.deviceStateTone[state] === 'ok' ? 'ok' : M.deviceStateTone[state] === 'warn' ? 'warn' : 'muted'), name, el('small', '', `${device.platform} · ${device.version}`));
   const stateBox = el('div', 'inline'); stateBox.style.marginTop = '8px'; stateBox.append(pill(M.deviceStateLabel[state], M.deviceStateTone[state])); head.append(stateBox);
+  if (device.disabled) stateBox.append(pill('已禁用', 'warn'));
+  if (device.removed) head.append(button('移回列表', () => manageDevice(device, 'restore'), 'btn sm'));
+  if (!device.revoked) stateBox.append(button(device.disabled ? '启用' : '禁用', () => manageDevice(device, device.disabled ? 'enable' : 'disable'), 'btn sm'));
+  if (!device.revoked) head.append(button(device.alias ? '修改别名' : '设置别名', () => openAlias(device), 'btn sm'));
   profile.append(head, el('h3', 'sub-h', '基本信息'), kvList([
+    ['电脑名', device.originalName ?? device.name],
     ['Node ID', device.id.slice(0, 8) + '…', true], ['配对主体', user!.username], ['配对次数', `第 ${device.epoch} 次`],
     ['常驻状态', device.residentState ? M.residentLabel[device.residentState] ?? device.residentState : '尚无上报'], ['最近联系', time(device.last_seen)], ['最近心跳', time(device.lastHeartbeatAt ?? null)],
   ]));
@@ -637,7 +722,7 @@ function drawHeartbeat(card: HTMLElement, device: Device, history: ConfigHistory
     if (view.requested.error) lines.push(['设备回执', view.requested.error]);
   }
   card.append(kvList(lines));
-  if (!device.revoked) {
+  if (!device.revoked && !device.disabled) {
     const form = el('form', 'inline'); form.style.marginTop = '16px';
     const input = el('input'); input.type = 'number'; input.min = '30'; input.max = '3600'; input.step = '1'; input.required = true; input.value = String(view.requested?.seconds ?? view.effectiveSeconds ?? 60); input.setAttribute('aria-label', '心跳间隔（秒）');
     const submit = el('button', 'btn primary', '下发新间隔'); submit.type = 'submit';
@@ -666,9 +751,9 @@ function drawHeartbeat(card: HTMLElement, device: Device, history: ConfigHistory
 }
 
 // ---------- 操作 ----------
-function deviceName(id: string) {
+function deviceName(id: string, fallback = id.slice(0, 8)) {
   const device = devices.find(d => d.id === id);
-  return device ? M.deviceDisplayLabel(device, devices) : id.slice(0, 8);
+  return device ? M.deviceDisplayLabel(device, devices) : M.deviceDisplayLabel({ id, name: fallback }, devices);
 }
 function operationRows(list: OperationSummary[], withDevice = true, onMenu?: (event: MouseEvent, op: OperationSummary, row: HTMLElement) => void) {
   const rows = el('div', `rows ${withDevice ? 'ops' : 'ops-own'}`); const head = el('div', 'rows-h');
@@ -791,7 +876,7 @@ async function reloadLiveOperations(syncOverview = false) {
 async function drawOperations() {
   const search = finder('搜索操作、设备或原操作 ID', operationQuery, value => { operationQuery = value; operationPage = 1; void reloadLiveOperations(); }, 220);
   const launch = button('发起操作', () => openSubmit(null), 'btn primary', 'play');
-  if (!devices.some(d => !d.revoked && M.availableKinds(d.capabilities).length)) { launch.disabled = true; launch.title = '还没有可从网页发起操作的设备'; }
+  if (!devices.some(d => !d.revoked && !d.disabled && M.availableKinds(d.capabilities).length)) { launch.disabled = true; launch.title = '还没有可从网页发起操作的设备'; }
   const cleanupBtn = button('清理记录', openCleanupOperationsDialog, 'btn', 'trash');
   const page = header('操作', null, iconButton('refresh', '刷新', async () => { await refresh(false); await reloadLiveOperations(); }), cleanupBtn, launch);
   if (!updatedAt) { page.append(el('p', 'muted', '正在读取操作…')); return; }
@@ -837,6 +922,9 @@ function openOperationMenu(event: MouseEvent, op: OperationSummary, row: HTMLEle
     del.title = '进行中、结果未知或关联了 Agent / 资料库 / 通道的记录受保护，不能删除';
   }
   menu.append(del);
+  showContextMenu(menu, event, row);
+}
+function showContextMenu(menu: HTMLElement, event: MouseEvent, row: HTMLElement) {
   document.body.append(menu); opCtxMenu = menu;
   const pt = contextMenuPoint(event, row.getBoundingClientRect());
   const pos = placeFloatingMenu({ x: pt.x, y: pt.y, width: menu.offsetWidth || 196, height: menu.offsetHeight || 168, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, flipUpFrom: pt.flipUpFrom });
@@ -1022,7 +1110,7 @@ async function drawOperation(id: string) {
     render(); message('已提交取消请求。请根据回执核对实际停止状态；已有的效果不会撤销。', 'ok');
   }, 'btn danger'));
   const template = M.commandToFields(command); const target = devices.find(d => d.id === op.node_id);
-  if (template && target && !target.revoked && M.availableKinds(target.capabilities).includes(template.kind)) {
+  if (template && target && !target.revoked && !target.disabled && M.availableKinds(target.capabilities).includes(template.kind)) {
     const again = button('以此为模板新建', () => openSubmit(op.node_id, template), 'btn', 'plus'); again.title = '预填同样的内容，提交时生成新的请求 ID，不会重放原操作'; actions.unshift(again);
   }
   const page = header(M.kindLabel(kind), { page: 'operations' }, ...actions);
@@ -1117,8 +1205,52 @@ function modal(title: string) {
   const dialog = el('dialog'); const heading = el('h2', '', title); heading.id = `dialog-${crypto.randomUUID()}`; dialog.setAttribute('aria-labelledby', heading.id); dialog.append(heading); document.body.append(dialog);
   dialog.addEventListener('close', () => { setTimeout(() => dialog.remove(), reducedMotion() ? 0 : 200); }); return dialog;
 }
+function openAlias(device: AliasTarget, paired = false) {
+  if (document.querySelector('dialog[open]')) return;
+  const dialog = modal(paired ? '配对成功，给设备起个名字' : device.alias ? '修改设备别名' : '设置设备别名');
+  const originalName = device.originalName ?? device.name;
+  const identity = el('p', 'mono', `${originalName} · ${device.id.slice(0, 8)}`);
+  identity.title = device.id;
+  identity.style.overflowWrap = 'anywhere';
+  const form = el('form', 'form');
+  const { wrapper, input } = field('设备别名', 'alias', 'text', 'off');
+  input.maxLength = 48; input.required = !device.alias;
+  input.value = device.alias ?? ''; input.placeholder = '例如，3 号机前端';
+  const hint = el('p', 'hint', device.alias ? '清空后保存，恢复显示电脑名。' : '仅在 Reach 中显示，之后可在设备详情里修改。');
+  const status = el('p', 'notice error'); status.setAttribute('role', 'alert');
+  const submit = el('button', 'btn primary', '保存别名'); submit.type = 'submit';
+  const cancel = button(paired ? '稍后设置' : '取消', () => dialog.close(), 'btn ghost');
+  const actions = el('div', 'actions'); actions.append(cancel, submit);
+  form.append(wrapper, hint, status, actions);
+  dialog.append(identity, form);
+  dialog.addEventListener('cancel', event => { if (input.disabled) event.preventDefault(); });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const alias = input.value.trim();
+    if (!alias && !device.alias) { status.textContent = '请输入别名，或稍后再设置。'; input.focus(); return; }
+    void run(submit, async () => {
+      input.disabled = cancel.disabled = true;
+      try {
+        await api(`/nodes/${encodeURIComponent(device.id)}/manage`, 'POST', { epoch: device.epoch, action: 'rename', alias });
+      } catch (error) {
+        input.disabled = cancel.disabled = false;
+        if (dialog.open) status.textContent = error instanceof Error ? error.message : '别名保存未确认，请刷新核对。';
+        return;
+      }
+      if (!dialog.open) return;
+      dialog.close();
+      try { await refresh(); }
+      catch { message('别名已保存，设备列表未刷新，请手动刷新。', 'warn'); return; }
+      message(alias ? `设备别名已保存为「${alias}」。` : '已恢复显示电脑名。', 'ok');
+    });
+  });
+  dialog.showModal(); input.select();
+}
 function openPairing(device: Device | null) {
   if (document.querySelector('dialog[open]')) return;
+  let pairing: PairingCode | null = null;
+  let timer = 0;
   const dialog = modal(device ? `重新配对「${M.deviceDisplayLabel(device, devices)}」` : '连接一台设备');
   if (device) dialog.title = device.id;
   dialog.append(el('p', '', device ? '在这台设备的终端运行下面的命令。安装身份会保留；原操作须先结算，否则服务会拒绝更换配对。' : '在目标设备的终端运行下面的命令。配对后，这个账户即可完全控制该设备。'));
@@ -1135,14 +1267,43 @@ function openPairing(device: Device | null) {
     body.append(button('复制命令', () => copy(command, ok => { status.textContent = ok ? '命令已复制，到目标设备的终端运行。' : '未能访问剪贴板，请选中上面的命令复制。'; }), 'btn sm', 'copy'));
     (generate.querySelector('span') ?? generate).textContent = '生成新码';
   };
+  async function checkPairing(current: PairingCode) {
+    const active = () => dialog.open && pairing === current;
+    if (!active()) return;
+    try {
+      const result = await api<{ state: 'pending' | 'expired' | 'superseded' } | { state: 'paired'; device: AliasTarget }>(
+        `/pairing-codes/${encodeURIComponent(current.statusId)}`);
+      if (!active()) return;
+      if (result.state === 'paired') {
+        dialog.close(); openAlias(result.device, true); return;
+      }
+      if (result.state !== 'pending') {
+        status.textContent = result.state === 'expired' ? '配对码已过期，请生成新码。' : '配对已变化，请在设备列表中核对。';
+        body.replaceChildren(); return;
+      }
+      if (status.dataset.retry) { delete status.dataset.retry; status.textContent = '正在等待设备配对…'; }
+    } catch (error) {
+      if (!active() || error instanceof StaleRequest) return;
+      status.dataset.retry = '1';
+      status.textContent = '暂时无法确认配对，正在重试。也可在设备详情里设置别名。';
+      if (Date.now() >= current.expiresAt) { status.textContent = '配对码已过期，请在设备列表中核对结果。'; return; }
+    }
+    timer = window.setTimeout(() => checkPairing(current), 2000);
+  }
   const generate = button('生成配对码', async () => {
     const epoch = generation;
-    try { const result = await api<{ code: string; expiresAt: number }>('/pairing-codes', 'POST'); if (epoch === generation && dialog.open) { pairing = result; renderCode(); } }
+    clearTimeout(timer); pairing = null; body.replaceChildren();
+    status.textContent = '正在生成配对码…';
+    try {
+      const result = await api<PairingCode>('/pairing-codes', 'POST');
+      if (epoch !== generation || !dialog.open) return;
+      pairing = result; renderCode();
+      timer = window.setTimeout(() => checkPairing(result), 1500);
+    }
     catch (error) { if (dialog.open && !(error instanceof StaleRequest)) status.textContent = error instanceof Error ? error.message : '生成失败'; }
   }, 'btn primary');
   const actions = el('div', 'actions'); actions.append(button('关闭', () => dialog.close(), 'btn ghost'), generate); dialog.append(actions); renderCode(); dialog.showModal();
-  const timer = window.setInterval(() => { if (pairing && Date.now() >= pairing.expiresAt) status.textContent = '配对码已过期，请生成新码。'; }, 1000);
-  dialog.addEventListener('close', () => { clearInterval(timer); pairing = null; void refresh().catch(() => undefined); });
+  dialog.addEventListener('close', () => { clearTimeout(timer); pairing = null; void refresh().catch(() => undefined); });
 }
 function openChangePin() {
   if (document.querySelector('dialog[open]')) return;
@@ -1194,13 +1355,14 @@ const kindFields: Record<WebKind, { name: string; label: string; type: 'text' | 
 };
 function openSubmit(nodeId: string | null, template?: { kind: WebKind; fields: Record<string, string> }) {
   if (document.querySelector('dialog[open]')) return;
-  const candidates = devices.filter(d => !d.revoked && M.availableKinds(d.capabilities).length);
+  const candidates = devices.filter(d => !d.revoked && !d.disabled && M.availableKinds(d.capabilities).length);
+  if (nodeId && !candidates.some(d => d.id === nodeId)) { message('当前设备不可用，请核对配对与启用状态。', 'warn'); return; }
   if (!candidates.length) { message('还没有可从网页发起操作的设备。', 'warn'); return; }
   const dialog = modal('发起操作');
   dialog.append(el('p', '', '操作会投递到所选设备，用该设备已有的能力执行。提交后可在原记录里查看回执与产物。'));
   const form = el('form', 'form');
   const deviceSelect = new Dropdown('目标设备');
-  deviceSelect.setOptions(candidates.map(device => ({ value: device.id, label: M.deviceDisplayLabel(device, devices), hint: device.online ? undefined : '离线，上线后投递' })), nodeId && candidates.some(d => d.id === nodeId) ? nodeId : candidates[0].id);
+  deviceSelect.setOptions(candidates.map(device => ({ value: device.id, label: M.deviceDisplayLabel(device, devices), hint: device.online ? undefined : '离线，上线后投递' })), nodeId ?? candidates[0].id);
   const kindSelect = new Dropdown('操作类型');
   const fieldsBox = el('div', 'form'); const idLine = el('p', 'hint');
   const status = el('p', 'notice'); status.setAttribute('role', 'status');
@@ -2099,7 +2261,7 @@ function availabilityRows(stats: Stats, link = true) {
   const box = el('div', 'avail-list');
   for (const item of stats.availability) {
     const row = link ? el('a', 'avail-row') : el('div', 'avail-row'); if (row instanceof HTMLAnchorElement) row.href = M.routeHash({ page: 'device', id: item.nodeId });
-    const name = el('span', '', M.deviceDisplayLabel({ id: item.nodeId, name: item.name }, devices)); name.title = item.nodeId;
+    const name = el('span', '', deviceName(item.nodeId, item.name)); name.title = item.nodeId;
     row.append(name, availabilityStrip({ from: stats.from, to: stats.to, since: item.since, offline: item.offline, describe: (a, b) => `离线 ${time(a)} – ${time(b)}（${M.formatDuration(b - a)}）` }), el('b', '', item.since === null ? '无记录' : M.percent(item.ratio)));
     box.append(row);
   }
@@ -2138,7 +2300,7 @@ function drawStats() {
     const traffic = el('section', 'card s8'); traffic.append(cardHead('数据流量', '按服务端收到的原始内容计'), trafficChart(stats));
     const kinds = el('section', 'card s4'); kinds.append(cardHead('操作类型'), barList('操作类型', stats.kinds.map(k => ({ label: M.kindLabel(k.kind), value: k.count })), countFormat));
     const avail = el('section', 'card s12'); avail.append(cardHead('设备可用性', '绿色为在线，斜纹为离线；按记录到的断线区间计算'), availabilityRows(stats));
-    const ranking = el('section', 'card s12'); ranking.append(cardHead('设备操作排行'), barList('设备操作排行', stats.devices.map(d => ({ label: M.deviceDisplayLabel({ id: d.nodeId, name: d.name }, devices), value: d.total, href: M.routeHash({ page: 'device', id: d.nodeId }), parts: [{ value: d.succeeded, cls: 'ok', name: '成功' }, { value: d.failed, cls: 'bad', name: '失败或取消' }, { value: d.unknown, cls: 'warn', name: '结果未知' }, { value: d.total - d.succeeded - d.failed - d.unknown, cls: 'b', name: '进行中' }] })), countFormat));
+    const ranking = el('section', 'card s12'); ranking.append(cardHead('设备操作排行'), barList('设备操作排行', stats.devices.map(d => ({ label: deviceName(d.nodeId, d.name), value: d.total, href: M.routeHash({ page: 'device', id: d.nodeId }), parts: [{ value: d.succeeded, cls: 'ok', name: '成功' }, { value: d.failed, cls: 'bad', name: '失败或取消' }, { value: d.unknown, cls: 'warn', name: '结果未知' }, { value: d.total - d.succeeded - d.failed - d.unknown, cls: 'b', name: '进行中' }] })), countFormat));
     grid.append(trend, outcome, traffic, kinds, avail, ranking); body.append(grid);
   }).catch(error => { if (view === viewGeneration) { body.replaceChildren(); statsFailure(body, error); } });
 }

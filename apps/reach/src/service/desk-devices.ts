@@ -16,7 +16,7 @@ export function deviceCommand(bound:DeviceTarget&{platform:string},raw:unknown){
   return command;
 }
 export function deskDevices(store:ReachStore,userId:string){
-  function target(raw:unknown){const value=deviceTargetSchema.parse(raw),node=store.ownedNode(userId,value.nodeId);requireCondition(!node.revoked&&node.epoch===value.epoch,409,'node_pairing_changed','设备配对已变化，请重新选择执行目标');checkTargetDirectory(node.platform,value.cwd);return {...value,name:node.name,platform:node.platform};}
+  function target(raw:unknown){const value=deviceTargetSchema.parse(raw),node=store.ownedNode(userId,value.nodeId);requireCondition(!node.revoked&&node.epoch===value.epoch,409,'node_pairing_changed','设备配对已变化，请重新选择执行目标');requireCondition(!node.disabled,409,'node_disabled','设备已禁用，请先启用设备。');checkTargetDirectory(node.platform,value.cwd);return {...value,name:node.alias||node.name,platform:node.platform};}
   function operation(binding:DeviceTarget,id:string):OperationRow{const row=store.operation(userId,id);requireCondition(row.node_id===binding.nodeId&&row.epoch===binding.epoch,409,'desk_operation_target_mismatch','这次操作属于另一执行目标');return row;}
   return {
     list:()=>store.nodes(userId),target,

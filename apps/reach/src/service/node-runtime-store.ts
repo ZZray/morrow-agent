@@ -35,7 +35,7 @@ export class NodeRuntimeStore {
   }
 
   desiredForNode(node: NodeRow) {
-    if (node.revoked) return null;
+    if (node.revoked || this.store.nodeDisabled(node.id)) return null;
     const pending = this.store.db.prepare(
       "SELECT target_version, request_id, heartbeat_seconds FROM node_config_requests WHERE node_id=? AND epoch=? AND status='pending' ORDER BY target_version DESC LIMIT 1",
     ).get(node.id, node.epoch) as unknown as Pick<NodeConfigRequestRow, 'target_version' | 'request_id' | 'heartbeat_seconds'> | undefined;
@@ -125,6 +125,7 @@ export class NodeRuntimeStore {
         return this.readRuntime(userId, node.id);
       }
 
+      requireCondition(!node.disabled, 409, 'node_disabled', '设备已禁用，无法下发远程配置');
       const maxRow = this.store.db.prepare(
         'SELECT COALESCE(MAX(target_version), 0) AS max_ver FROM node_config_requests WHERE node_id=? AND epoch=?',
       ).get(node.id, node.epoch) as unknown as { max_ver: number };

@@ -41,6 +41,7 @@ export class AgentReviews {
     if(row.decision_json){const original=JSON.parse(row.decision_json);requireCondition(original.reviewId===input.reviewId&&original.decision===input.decision&&original.feedback===input.feedback,409,'agent_review_decided','原候选反馈已经提交，不能替换');return original;}
     const node=this.store.ownedNode(userId,parent.node_id),execution=this.store.executions.current(parent);this.store.agents.parent(node,execution.id,execution.dispatch_id!,execution.payload_hash);requireCondition(this.rows(parent.id).at(-1)?.run_id===input.runId,409,'agent_review_stale','不能为旧 Run 提交新的反馈');
     const origin=this.store.db.prepare('SELECT * FROM agent_review_executions WHERE parent_id=? AND run_id=?').get(parent.id,input.runId),context=this.store.executions.resolve(userId,execution.id);requireCondition(origin?.execution_id===execution.id&&origin?.generation===context.generation,409,'agent_review_stale','不能将旧执行复核重绑为当前反馈');
+    requireCondition(input.decision!=='continue'||!node.disabled,409,'node_disabled','设备已禁用，无法继续执行');
     const decision={...input,nextRunId:input.decision==='continue'?randomUUID():null,feedbackSha256:createHash('sha256').update(input.feedback).digest('hex'),actor:userId,decidedAt:this.store.now(),taskAccepted:false};
     this.store.db.prepare('UPDATE agent_run_reviews SET decision_json=? WHERE parent_id=? AND run_id=? AND decision_json IS NULL').run(JSON.stringify(decision),parent.id,input.runId);this.store.audit(userId,'agent.candidate_feedback',parent.id);return decision;
   });}

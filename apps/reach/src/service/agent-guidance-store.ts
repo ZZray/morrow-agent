@@ -79,6 +79,7 @@ export class AgentGuidanceStore {
         requireCondition(existing.text_sha256 === sha, 409, 'agent_guidance_conflict', '同一引导消息 ID 不能用于不同正文');
         return { parentOperationId: root.id, executionId: existing.execution_id, duplicate: true, taskAccepted: false, guidance: this.present(existing) };
       }
+      requireCondition(!this.store.nodeDisabled(root.node_id), 409, 'node_disabled', '设备已禁用，无法补充引导');
       const totalCount = (this.store.db.prepare('SELECT count(*) AS n FROM agent_guidance WHERE parent_id=?').get(root.id) as { n: number }).n;
       requireCondition(totalCount < 16, 409, 'agent_guidance_capacity', '单次委托的补充引导条数已达上限');
       const context = this.store.executions.resolve(userId, root.id);
@@ -140,6 +141,7 @@ export class AgentGuidanceStore {
     const binding = agentReviewBindingSchema.parse(raw);
     return this.store.transaction(() => {
       const c = this.store.executions.node(node, executionId, binding.dispatchId, binding.payloadHash, true);
+      if (this.store.nodeDisabled(node.id)) return { messages: [] };
       const rows = this.store.db.prepare("SELECT * FROM agent_guidance WHERE parent_id=? AND execution_id=? AND status='queued' AND delivered=0 ORDER BY created_at,rowid")
         .all(c.op.id, executionId) as unknown as GuidanceRow[];
       if (rows.length > 0) {

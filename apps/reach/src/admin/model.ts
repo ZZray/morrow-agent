@@ -3,6 +3,8 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export interface DesiredConfig { requestId: string; targetVersion: number; heartbeatIntervalSeconds: number; status: 'pending' | 'applied' | 'rejected'; createdAt: number; settledAt: number | null; receipt: Json }
 export interface SshStatus { ready: boolean; port?: number; user?: string; hostKey?: string; error?: string | null }
 export interface Device {
+  alias?: string | null; originalName?: string;
+  pinned?: number; disabled?: number; removed?: number;
   id: string; name: string; platform: string; version: string; epoch: number; last_seen: number | null; revoked: number; capabilities: string[]; online: boolean;
   lastHeartbeatAt?: number | null; residentState?: string; effectiveHeartbeatSeconds?: number; effectiveConfigVersion?: number; desiredConfig?: DesiredConfig | null; sshStatus?: SshStatus | null;
 }
@@ -88,6 +90,11 @@ export function isActive(op: Pick<OperationSummary, 'execution' | 'delivery'>) {
 }
 
 // ---------- 筛选与搜索 ----------
+// The console uses the display name everywhere, retaining the reported name for search and editing.
+export function displayDevice<T extends { name: string; alias?: string | null }>(node: T) {
+  return { ...node, originalName: node.name, name: node.alias || node.name };
+}
+
 export function deviceDisplayLabel(device: { id: string; name: string }, devices: readonly { id: string; name: string }[]): string {
   const peers = devices.filter(other => other.name === device.name && other.id !== device.id);
   if (!peers.length) return device.name;
@@ -98,11 +105,16 @@ export function deviceDisplayLabel(device: { id: string; name: string }, devices
   return `${device.name} · ${device.id.slice(0, length)}`;
 }
 
-export type DeviceFilter = 'all' | DeviceState;
+export type DeviceFilter = 'all' | DeviceState | 'pinned' | 'disabled' | 'removed';
 export function filterDevices(devices: Device[], filter: DeviceFilter, query: string): Device[] {
   const needle = query.trim().toLowerCase();
-  return devices.filter(device => (filter === 'all' || deviceState(device) === filter)
-    && (!needle || [device.name, device.id, device.platform, device.version].some(value => value.toLowerCase().includes(needle))));
+  return devices.filter(device => {
+    if (needle && ![device.name, device.originalName ?? '', device.id, device.platform, device.version].some(value => value.toLowerCase().includes(needle))) return false;
+    if (filter === 'removed') return !!device.removed;
+    if (device.removed) return false;
+    if (filter === 'pinned' || filter === 'disabled') return !!device[filter];
+    return filter === 'all' || deviceState(device) === filter;
+  });
 }
 export type OperationFilter = 'all' | 'active' | 'attention' | 'done';
 export function filterOperations(operations: OperationSummary[], filter: OperationFilter, query: string, deviceName: (id: string) => string): OperationSummary[] {

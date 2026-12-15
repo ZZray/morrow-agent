@@ -147,7 +147,7 @@ const PROTECTED_OP_SQL = `(${PROTECTED_STATE_SQL} OR ${PROTECTED_EXISTS_SQL})`;
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, '\\$&');
 interface UserRow { id: string; username: string; salt: string; password_hash: string }
 export interface User { id: string; username: string }
-export interface NodeRow { id: string; user_id: string; installation_id: string; name: string; platform: string; version: string; epoch: number; token_hash: string | null; capabilities: string; last_seen: number | null; revoked: number }
+export interface NodeRow { alias?: string | null; pinned?: number; disabled?: number; removed?: number; id: string; user_id: string; installation_id: string; name: string; platform: string; version: string; epoch: number; token_hash: string | null; capabilities: string; last_seen: number | null; revoked: number }
 export interface OperationRow {
   id: string; user_id: string; node_id: string; epoch: number; request_id: string;
   command_json: string; payload_hash: string; delivery: DeliveryState; execution: ExecutionState;
@@ -198,6 +198,8 @@ export class ReachStore {
       CREATE TABLE IF NOT EXISTS pairing_codes(code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL, consumed_at INTEGER);
       CREATE TABLE IF NOT EXISTS pairing_attempts(id TEXT PRIMARY KEY, digest TEXT NOT NULL, node_id TEXT NOT NULL, epoch INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), installation_id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, platform TEXT NOT NULL, version TEXT NOT NULL, epoch INTEGER NOT NULL, token_hash TEXT UNIQUE, capabilities TEXT NOT NULL DEFAULT '[]', last_seen INTEGER, revoked INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS node_preferences(node_id TEXT PRIMARY KEY REFERENCES nodes(id), user_id TEXT NOT NULL REFERENCES users(id), alias TEXT, pinned INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS pairing_status(id TEXT PRIMARY KEY, code_hash TEXT UNIQUE NOT NULL REFERENCES pairing_codes(code_hash) ON DELETE CASCADE, node_id TEXT REFERENCES nodes(id), epoch INTEGER);
       CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), node_id TEXT NOT NULL REFERENCES nodes(id), epoch INTEGER NOT NULL, request_id TEXT NOT NULL, command_json TEXT NOT NULL, payload_hash TEXT NOT NULL, delivery TEXT NOT NULL, execution TEXT NOT NULL, dispatch_id TEXT, claimed_at INTEGER, cancel_requested INTEGER NOT NULL DEFAULT 0, last_sequence INTEGER NOT NULL DEFAULT 0, result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(user_id, request_id));
       CREATE TABLE IF NOT EXISTS operation_events(operation_id TEXT NOT NULL REFERENCES operations(id), event_id TEXT NOT NULL, digest TEXT NOT NULL, sequence INTEGER NOT NULL, kind TEXT NOT NULL, data_json TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY(operation_id, event_id), UNIQUE(operation_id, sequence));
       CREATE TABLE IF NOT EXISTS operation_reconciliations(id TEXT PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES operations(id), digest TEXT NOT NULL, actor TEXT NOT NULL, evidence_json TEXT NOT NULL, at INTEGER NOT NULL);
@@ -330,10 +332,26 @@ export class ReachStore {
   createPairing(userId: string) {
     const code = randomBytes(10).toString('hex').toUpperCase();
     const expiresAt = this.now() + 10 * 60 * 1000;
-    this.db.prepare('DELETE FROM pairing_codes WHERE expires_at<=?').run(this.now());
-    this.db.prepare('INSERT INTO pairing_codes VALUES(?,?,?,NULL)').run(sha256(code), userId, expiresAt);
-    this.audit(userId, 'pairing.created', 'one-time-code');
-    return { code, expiresAt };
+    const statusId = randomUUID();
+    return this.transaction(() => {
+      // Allow a final status poll when a device paired just before the code expired.
+      this.db.prepare('DELETE FROM pairing_codes WHERE expires_at<=? AND (consumed_at IS NULL OR expires_at<=?)').run(this.now(), this.now() - 300_000);
+      this.db.prepare('INSERT INTO pairing_codes VALUES(?,?,?,NULL)').run(sha256(code), userId, expiresAt);
+      this.db.prepare('INSERT INTO pairing_status(id,code_hash) VALUES(?,?)').run(statusId, sha256(code));
+      this.audit(userId, 'pairing.created', 'one-time-code');
+      return { code, expiresAt, statusId };
+    });
+  }
+  pairingStatus(userId: string, statusId: string) {
+    const row = this.db.prepare(`SELECT c.expires_at,c.consumed_at,n.id,n.name,n.epoch,a.alias
+      FROM pairing_status s JOIN pairing_codes c ON c.code_hash=s.code_hash
+      LEFT JOIN nodes n ON n.id=s.node_id AND n.epoch=s.epoch AND n.user_id=c.user_id AND n.revoked=0
+      LEFT JOIN node_preferences a ON a.node_id=n.id AND a.user_id=n.user_id
+      WHERE s.id=? AND c.user_id=?`).get(statusId, userId);
+    if (!row || Number(row.expires_at) + (row.consumed_at === null ? 0 : 300_000) <= this.now()) return { state: 'expired' };
+    if (row.consumed_at === null) return { state: 'pending' };
+    if (!row.id) return { state: 'superseded' };
+    return { state: 'paired', device: { id: row.id, name: row.name, epoch: row.epoch, alias: row.alias } };
   }
   pair(input: { attemptId: string; code: string; installationId: string; installationSecret: string; name: string; platform: string; version: string }, previousToken?: string) {
     return this.transaction(() => {
@@ -364,6 +382,9 @@ export class ReachStore {
       const epoch = (existing?.epoch ?? 0) + 1;
       this.db.prepare(`INSERT INTO nodes(id,user_id,installation_id,name,platform,version,epoch,token_hash,last_seen) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,name=excluded.name,platform=excluded.platform,version=excluded.version,epoch=excluded.epoch,token_hash=excluded.token_hash,last_seen=excluded.last_seen,revoked=0,capabilities='[]'`).run(id, code.user_id, input.installationId, input.name, input.platform, input.version, epoch, sha256(token), this.now());
       this.db.prepare('UPDATE pairing_codes SET consumed_at=? WHERE code_hash=?').run(this.now(), codeHash);
+      this.db.prepare('UPDATE pairing_status SET node_id=?,epoch=? WHERE code_hash=?').run(id, epoch, codeHash);
+      this.db.prepare('DELETE FROM node_preferences WHERE node_id=? AND user_id<>?').run(id, code.user_id);
+      this.db.prepare('UPDATE node_preferences SET removed=0 WHERE node_id=?').run(id);
       this.db.prepare('INSERT INTO pairing_attempts VALUES(?,?,?,?)').run(input.attemptId, attemptDigest, id, epoch);
       this.audit(code.user_id, existing ? 'node.repaired' : 'node.paired', id);
       return { nodeId: id, epoch, revoked: false };
@@ -376,18 +397,52 @@ export class ReachStore {
     return node;
   }
   ownedNode(userId: string, id: string): NodeRow {
-    const row = this.db.prepare('SELECT * FROM nodes WHERE id=? AND user_id=?').get(id, userId) as unknown as NodeRow | undefined;
+    const row = this.db.prepare('SELECT n.*,a.alias,a.pinned,a.disabled,a.removed FROM nodes n LEFT JOIN node_preferences a ON a.node_id=n.id AND a.user_id=n.user_id WHERE n.id=? AND n.user_id=?').get(id, userId) as unknown as NodeRow | undefined;
     requireCondition(row, 404, 'node_not_found', '未找到这台设备');
     return row;
   }
   nodes(userId: string) {
-    return (this.db.prepare('SELECT id,name,platform,version,epoch,last_seen,revoked,capabilities FROM nodes WHERE user_id=? ORDER BY name').all(userId)).map(row => this.nodeRuntime.enrichNodeSummary(row as unknown as Record<string, unknown>));
+    return this.db.prepare(`SELECT n.id,n.name,a.alias,COALESCE(a.pinned,0) AS pinned,COALESCE(a.disabled,0) AS disabled,COALESCE(a.removed,0) AS removed,n.platform,n.version,n.epoch,n.last_seen,n.revoked,n.capabilities
+      FROM nodes n LEFT JOIN node_preferences a ON a.node_id=n.id AND a.user_id=n.user_id
+      WHERE n.user_id=? ORDER BY pinned DESC,COALESCE(a.alias,n.name),n.id`).all(userId).map(row => this.nodeRuntime.enrichNodeSummary(row));
+  }
+  manageNode(userId: string, id: string, change: { epoch: number } & (
+    { action: 'rename'; alias: string } | { action: 'pin' | 'unpin' | 'disable' | 'enable' | 'remove' | 'restore' }
+  )) {
+    return this.transaction(() => {
+      const node = this.ownedNode(userId, id);
+      const { action } = change;
+      requireCondition(node.epoch === change.epoch && (action === 'restore' ? node.removed :
+        !node.removed && (action === 'remove' || !node.revoked)), 409, 'node_pairing_changed', '设备状态已变化，请刷新后重试。');
+      this.db.prepare('INSERT OR IGNORE INTO node_preferences(node_id,user_id) VALUES(?,?)').run(id, userId);
+      switch (action) {
+        case 'rename':
+          this.db.prepare('UPDATE node_preferences SET alias=? WHERE node_id=?').run(change.alias || null, id);
+          break;
+        case 'pin': case 'unpin':
+          this.db.prepare('UPDATE node_preferences SET pinned=? WHERE node_id=?').run(Number(action === 'pin'), id);
+          break;
+        case 'disable': case 'enable':
+          this.db.prepare('UPDATE node_preferences SET disabled=? WHERE node_id=?').run(Number(action === 'disable'), id);
+          break;
+        case 'remove': case 'restore':
+          if (action === 'remove' && !node.revoked) this.revoke(userId, id);
+          this.db.prepare('UPDATE node_preferences SET removed=? WHERE node_id=?').run(Number(action === 'remove'), id);
+          break;
+      }
+      this.audit(userId, 'node.' + action, id);
+      return { action, nodeId: id };
+    });
+  }
+  nodeDisabled(id: string) {
+    return !!this.db.prepare('SELECT 1 FROM node_preferences p JOIN nodes n ON n.id=p.node_id AND n.user_id=p.user_id WHERE p.node_id=? AND p.disabled=1').get(id);
   }
   revoke(userId: string, id: string) {
     return this.transaction(() => {
       this.ownedNode(userId, id);
       // Keep the credential digest as proof of installation ownership for re-pairing.
       this.db.prepare('UPDATE nodes SET revoked=1 WHERE id=?').run(id);
+      this.db.prepare('UPDATE node_preferences SET disabled=0,pinned=0 WHERE node_id=?').run(id);
       this.db.prepare("UPDATE operations SET delivery='cancelled',execution='cancelled',cancel_requested=1,result_json=NULL,updated_at=? WHERE node_id=? AND delivery='queued'").run(this.now(), id);
       this.db.prepare("UPDATE operations SET delivery='uncertain',cancel_requested=1,updated_at=? WHERE node_id=? AND execution IN ('not_observed','received','running') AND delivery<>'cancelled'").run(this.now(), id);
       this.audit(userId, 'node.revoked', id);
@@ -410,6 +465,7 @@ export class ReachStore {
         requireCondition(previous.payload_hash === payloadHash, 409, 'request_id_conflict', '同一请求 ID 不能用于不同操作');
         return previous;
       }
+      requireCondition(!node.disabled, 409, 'node_disabled', '设备已禁用，请先启用设备。');
       if(command.kind==='agent.delegate')this.agents.validate(command,node);
       if(command.kind==='agent.inspect'){const root=this.operation(userId,command.rootOperationId);requireCondition(JSON.parse(root.command_json).kind==='agent.delegate'&&root.node_id===nodeId&&root.epoch===node.epoch,409,'agent_inspection_binding','检查须对应同一设备配对的原 Task');}
       if(command.kind==='agent.provenance'){for(const rootId of command.rootOperationIds){const root=this.operation(userId,rootId);requireCondition(JSON.parse(root.command_json).kind==='agent.delegate'&&root.node_id===nodeId&&root.epoch===node.epoch,409,'agent_provenance_binding','来源查询须对应同一设备配对的原 Task');}}
@@ -468,8 +524,9 @@ export class ReachStore {
         "LOWER(o.request_id) LIKE ? ESCAPE '\\'",
         "LOWER(COALESCE(json_extract(o.command_json,'$.kind'),'')) LIKE ? ESCAPE '\\'",
         "LOWER(COALESCE(n.name,'')) LIKE ? ESCAPE '\\'",
+        "EXISTS (SELECT 1 FROM node_preferences a WHERE a.node_id=o.node_id AND a.user_id=o.user_id AND LOWER(a.alias) LIKE ? ESCAPE '\\')",
       ];
-      params.push(like, like, like, like);
+      params.push(like, like, like, like, like);
       if (matchedKinds.length) {
         clauses.push(`json_extract(o.command_json,'$.kind') IN (${matchedKinds.map(() => '?').join(',')})`);
         params.push(...matchedKinds);
@@ -614,7 +671,7 @@ export class ReachStore {
       // hello() may have changed the advertised capabilities since authentication
       // read `node`. In particular an older binary must not ignore queued read guards.
       const current = this.db.prepare('SELECT * FROM nodes WHERE id=? AND epoch=? AND revoked=0').get(node.id, node.epoch) as unknown as NodeRow | undefined;
-      if (!current) return null;
+      if (!current || this.nodeDisabled(node.id)) return null;
       const rows = this.db.prepare(`SELECT * FROM operations WHERE node_id=? AND epoch=? AND delivery='queued'
         AND json_extract(command_json,'$.kind') IN (SELECT value FROM json_each(?))
         AND (json_extract(command_json,'$.kind')<>'file.read'

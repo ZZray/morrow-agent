@@ -54,6 +54,19 @@ test('device labels distinguish exact duplicate names, expanding a colliding ID 
   ]);
 });
 
+test('device aliases keep original search, duplicate IDs and independent management filters', () => {
+  const first = M.displayDevice(device({ alias: '实验台', pinned: 1, disabled: 1 }));
+  const second = M.displayDevice(device({ id: 'second', name: '实验台', online: false }));
+  const removed = device({ id: 'old', revoked: 1, removed: 1 });
+  const list = [first, second, removed];
+  assert.equal(M.deviceDisplayLabel(first, list), '实验台 · 0f8fad5b');
+  assert.deepEqual(M.filterDevices(list, 'all', 'Lab-PC'), [first]);
+  assert.deepEqual(M.filterDevices(list, 'all', '实验台'), [first, second]);
+  for (const key of ['online', 'disabled', 'pinned'] as const) assert.deepEqual(M.filterDevices(list, key, ''), [first]);
+  assert.deepEqual(M.filterDevices(list, 'revoked', ''), []);
+  assert.deepEqual(M.filterDevices(list, 'removed', ''), [removed]);
+});
+
 test('operation filters keep unknown results under attention, not done', () => {
   const op = (execution: string, delivery = 'acknowledged'): M.OperationSummary => ({ id: `${execution}-${delivery}`, node_id: id, request_id: 'r', kind: 'command.run', delivery, execution, cancel_requested: 0, created_at: 1, updated_at: 1 });
   const ops = [op('running', 'claimed'), op('succeeded'), op('unknown'), op('not_observed', 'uncertain'), op('cancelled', 'cancelled')];
