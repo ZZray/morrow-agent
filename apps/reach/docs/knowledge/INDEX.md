@@ -6,6 +6,7 @@
 
 | 条目 | 内容 | 来源与状态 |
 |---|---|---|
+| [Desk 测试留下运行时副本](case-20261217-desk-test-runtime.md) | 关停后回收本轮副本，保留数据库和日志，按需保留 EXE | 2026-12-17，Windows 隔离测试通过，旧目录未处理 |
 | [设备别名、禁用和移除](product-decisions.md#device-management-20261215) | 绑定后起名、卡片菜单和筛选，移回列表与恢复配对的区别 | 2026-12-15，本地服务与 Chrome 已验证 |
 | [Morrow 跨对话记忆与 Hindsight 评估](product-decisions.md#desk-memory-recall-20261212) | 口语别名、三跳关系、日常偏好、历史时点、经验与反例和上下文预算 | 2026-12-12，Ray 和 nmrkit 已上线。[站点验证](../evidence/2026-11-24-nmrkit-web-pin.md)使用隔离笔记，CAS 真实模型在本地验证 |
 | [Worker 从绑定站点更新](product-decisions.md#site-worker-updates-20261128) | 设备向绑定站点查询更新，nmrkit 使用阿里云，Ray 由本站提供安装包 | 2026-12-12 两站已发布 0.1.17，RyDev 经 Ray 自动升级通过 |

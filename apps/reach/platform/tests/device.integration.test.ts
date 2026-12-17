@@ -6,13 +6,14 @@ import {createServer as portServer} from 'node:net';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import {mkdirSync,writeFileSync,appendFileSync,readFileSync,existsSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
 import {AgentModelBroker} from '../../src/service/agent-model.ts';
 import {DeskHost} from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 const binary=process.env.REACH_DESK_SIDECAR,nodeBinary=process.env.REACH_NODE_BINARY;
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 async function until<T>(read:()=>T|Promise<T>,accept:(v:T)=>boolean,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const v=await read();if(accept(v))return v;await delay(75);}throw Error('Local device condition timed out');}
@@ -21,7 +22,7 @@ async function kill(c:ReturnType<typeof child>|undefined){if(c&&c.proc.exitCode=
 type ModelReply={text?:string;tools?:{id:string;name:string;arguments:unknown}[];hold?:boolean};
 type ModelFixture=(input:any,index:number)=>ModelReply|Promise<ModelReply>;
 async function fixture(model:ModelFixture,onsiteModel?:ModelFixture){
-  const root=resolve('work/desk-device-'+randomUUID());mkdirSync(root,{recursive:true});
+  const {root,releaseRuntime}=createDeskTestRun('desk-device',binary!);
   const agentConfig=join(root,'agent-runtime.json');
   if(onsiteModel)writeFileSync(agentConfig,JSON.stringify({sidecar:binary,sha256:createHash('sha256').update(readFileSync(binary!)).digest('hex')}));
   const requests:any[]=[],onsiteRequests:any[]=[],provider=createServer(async(req,res)=>{try{const chunks=[];for await(const b of req)chunks.push(b);const input=JSON.parse(Buffer.concat(chunks).toString());
@@ -76,7 +77,7 @@ async function fixture(model:ModelFixture,onsiteModel?:ModelFixture){
     await waitForNode(nodeId,epoch,runner);
     return {...original,runner,target:{nodeId,epoch,cwd:original.cwd}};
   }
-  return {root,reach,session,desk,config,base,requests,onsiteRequests,request,node,repair,conversation,async close(){for(const c of children)await kill(c);await server.shutdown();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskDeviceEvidence:root}));}};
+  return {root,reach,session,desk,config,base,requests,onsiteRequests,request,node,repair,conversation,async close(){for(const c of children)await kill(c);await server.shutdown();releaseRuntime();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskDeviceEvidence:root}));}};
 }
 async function consume(response:Response){assert.equal(response.status,200);const text=await response.text();return text.split('\n').filter(s=>s.startsWith('data: ')).map(s=>JSON.parse(s.slice(6)));}
 

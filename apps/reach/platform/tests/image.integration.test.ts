@@ -3,13 +3,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {mkdirSync,writeFileSync,readFileSync,appendFileSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {writeFileSync,readFileSync,appendFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {PNG} from 'pngjs';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
 import {DeskHost} from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 
 const binary=process.env.REACH_DESK_SIDECAR;
 const sha=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex');
@@ -27,7 +28,7 @@ function images(input:any){return input.messages.flatMap((m:any)=>Array.isArray(
 async function consume(response:Response){assert.equal(response.status,200);return (await response.text()).split('\n').filter(s=>s.startsWith('data: ')).map(s=>JSON.parse(s.slice(6)));}
 
 test('large original PNG reaches the model, survives normal verification, stop/close and archival continuation',{skip:!binary,timeout:240000},async()=>{
-  const root=resolve('work/desk-image-'+randomUUID());mkdirSync(root,{recursive:true});
+  const {root,releaseRuntime}=createDeskTestRun('desk-image',binary!);
   const png=new PNG({width:1024,height:1536});randomBytes(png.data.length).copy(png.data);const bytes=PNG.sync.write(png,{deflateLevel:0});assert.ok(bytes.length>6*1024*1024&&bytes.length<=8388608);writeFileSync(join(root,'original.png'),bytes);
   const reach=new ReachStore(join(root,'reach.sqlite'));reach.bootstrap('image-test','local-image-password');const session=reach.login('image-test','local-image-password'),original=seed(reach,session.user.id,bytes,png.width,png.height);
   let phase=0,held=false;const requests:any[]=[],seen:{phase:string;sha256:string;bytes:number}[]=[];
@@ -54,5 +55,5 @@ test('large original PNG reaches the model, survives normal verification, stop/c
     const third=await consume(await request(path,'POST',{id:randomUUID(),content:'Continue and query the original operation after archiving.',target:original.target}));assert.equal(third.at(-1).status,'completed',JSON.stringify(third));assert.equal(phase,6);assert.ok(seen.some(v=>v.phase==='summary'));assert.equal(reach.operations(session.user.id).length,1);
     const stoppedTurn=desk.store.turn(session.user.id,second),effects=JSON.parse(readFileSync(join(root,'desk','tasks',stoppedTurn.task_id,'effects-review.json'),'utf8'));assert.equal(effects.effects.calls[0].images[0].sha256,sha(bytes));
     writeFileSync(join(root,'asserted.json'),JSON.stringify({original,bytes:bytes.length,sha256:sha(bytes),seen,providerCalls:requests.length,turns:desk.store.turns(session.user.id,conversation),scope:'real Desk and shared sidecar, seeded original device ledger; no OS capture or real model'},null,2));
-  }finally{await server.shutdown();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskImageEvidence:root}));}
+  }finally{await server.shutdown();releaseRuntime();provider.close();provider.closeAllConnections();await once(provider,'close');console.log(JSON.stringify({deskImageEvidence:root}));}
 });

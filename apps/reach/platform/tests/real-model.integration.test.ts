@@ -4,15 +4,16 @@ import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
-import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {writeFileSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {DeskHost} from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
 
 test('Reach Desk completes two bounded real replies in the same native Session through Ray operator route',{skip:process.env.REACH_REAL_DESK!=='1',timeout:150000},async t=>{
-  const root=resolve('work/desk-real-'+randomUUID());mkdirSync(root,{recursive:true});
+  const {root,releaseRuntime}=createDeskTestRun('desk-real',process.env.REACH_DESK_SIDECAR!);
   const organization=process.env.REACH_DESK_REAL_ROUTE==='omp';
   const remotePort=organization?18799:18803;
   // Credential is read through the existing SSH authorization into process memory.
@@ -57,6 +58,7 @@ test('Reach Desk completes two bounded real replies in the same native Session t
     receipt={passed:true,model,replies:[{output:turn.output,taskId:turn.task_id,runId:turn.run_id},{output:nextTurn.output,taskId:nextTurn.task_id,runId:nextTurn.run_id}],nativeSession:originalStart.run.session_path,observedCalls:result.outcome.observed_calls+nextResult.outcome.observed_calls,scope:'two real cloud responses with native Session recall; not device delegation or production deployment'};
   }finally{
     if(server)await server.shutdown();else{await desk?.close();store?.close();}
+    releaseRuntime();
     if(tunnel.exitCode===null&&tunnel.signalCode===null){const done=once(tunnel,'exit');tunnel.kill();await done;}t.signal.removeEventListener('abort',abort);console.log(JSON.stringify({deskRealEvidence:root}));
   }
   t.signal.throwIfAborted();writeFileSync(join(root,'receipt.json'),JSON.stringify(receipt,null,2));

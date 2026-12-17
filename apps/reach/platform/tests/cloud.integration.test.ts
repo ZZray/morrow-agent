@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { ReachStore } from '../../src/service/store.ts';
 import { reachServer } from '../../src/service/server.ts';
 import { DeskHost } from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 
 const binary=process.env.REACH_DESK_SIDECAR;
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -21,7 +22,8 @@ async function until<T>(read:()=>T|Promise<T>,accept:(value:T)=>boolean){for(let
 const firstDelta='原生流第一段：这是在上游完成之前就应该能看到的原始回答。';
 type ToolCall = {name:string;arguments:unknown};
 async function fixture(gated=false,tools?:ToolCall[] | ((request:any)=>ToolCall[]|string)){
-  assert.ok(binary);const root=resolve('work/desk-cloud-'+randomUUID());mkdirSync(root,{recursive:true});
+  assert.ok(binary);
+  const {root,releaseRuntime}=createDeskTestRun('desk-cloud',binary);
   const requests:any[]=[],releases=new Map<number,()=>void>(),finished=new Set<number>();let now=Date.now();
   const provider=createServer(async(request,response)=>{
     try{
@@ -58,7 +60,16 @@ async function fixture(gated=false,tools?:ToolCall[] | ((request:any)=>ToolCall[
   server.listen(0,'127.0.0.1');await once(server,'listening');const a=server.address();assert.ok(a&&typeof a!=='string');const base=`http://127.0.0.1:${a.port}`;
   const request=(path:string,method='GET',data?:unknown,token=session.token,signal?:AbortSignal)=>fetch(base+path,{method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)}),signal});
   const create=async()=>{const id=randomUUID();const response=await request('/api/v1/desk/conversations','POST',{id});assert.equal(response.status,201);return id;};
-  return {root,base,requests,finished,release:(n:number)=>releases.get(n)?.(),store,desk,config,session,request,create,expire:()=>{now+=13*60*60*1000;},async close(){await server.shutdown();const closed=once(provider,'close');provider.close();provider.closeAllConnections();await closed;console.log(JSON.stringify({deskEvidence:root}));}};
+  return {root,base,requests,finished,release:(n:number)=>releases.get(n)?.(),store,desk,config,session,request,create,expire:()=>{now+=13*60*60*1000;},async close(childState?:'process-desk'|'restart-desk'){
+    try {
+      await server.shutdown();
+      releaseRuntime();
+      if(childState)releaseRuntime(childState);
+    } finally {
+      const closed=once(provider,'close');provider.close();provider.closeAllConnections();await closed;
+      console.log(JSON.stringify({deskEvidence:root}));
+    }
+  }};
 }
 async function consume(response:Response,onFrame?:(frame:any)=>void){assert.equal(response.status,200,await(response.status===200?Promise.resolve(''):response.text()));const reader=response.body!.getReader();const decoder=new TextDecoder();let pending='';const events:any[]=[];for(;;){const{value,done}=await reader.read();if(done)break;pending+=decoder.decode(value,{stream:true});for(let p=pending.indexOf('\n\n');p>=0;p=pending.indexOf('\n\n')){const frame=pending.slice(0,p);pending=pending.slice(p+2);const event=frame.split('\n').find(v=>v.startsWith('event: '))?.slice(7),data=frame.split('\n').find(v=>v.startsWith('data: '))?.slice(6);if(data){const item={event,...JSON.parse(data)};events.push(item);onFrame?.(item);}}}return events;}
 
@@ -747,7 +758,7 @@ test('Desk process crash preserves original task identity and restart never resu
     try{for await(const line of lines){const event=JSON.parse(line);if(event.event==='reach_listening'){base=`http://127.0.0.1:${event.port}`;break;}}}finally{clearTimeout(deadline);lines.close();}
     assert.ok(base,errors);return base;
   }
-  async function crash(){if(child&&child.exitCode===null){const stopped=once(child,'exit');if(process.platform==='win32')spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});else child.kill('SIGKILL');await stopped;}}
+  async function crash(){if(child&&child.exitCode===null&&child.signalCode===null){const stopped=once(child,'exit');if(process.platform==='win32')spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});else child.kill('SIGKILL');await stopped;}}
   try{
     let base=await launch();
     const login=await fetch(base+'/api/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'process-desk',password:'controlled-process-password'})});assert.equal(login.status,200);const token=(await login.json() as any).token;
@@ -763,7 +774,7 @@ test('Desk process crash preserves original task identity and restart never resu
     const freshConversation=randomUUID();assert.equal((await request('/api/v1/desk/conversations','POST',{id:freshConversation})).status,201);
     const fresh=await consume(await request(`/api/v1/desk/conversations/${freshConversation}/messages`,'POST',{id:randomUUID(),content:'fresh explicit conversation'}));assert.equal(fresh.at(-1).status,'completed');assert.equal(f.requests.length,2);
     writeFileSync(join(f.root,'process-asserted.json'),JSON.stringify({before,after,providerCalls:f.requests.length},null,2));
-  }finally{await crash();await f.close();}
+  }finally{await crash();await f.close('process-desk');}
 });
 
 test('Desk close joins an active reply, closes its SSE and is idempotent',{skip:!binary,timeout:45000},async()=>{
@@ -799,5 +810,5 @@ const server=reachServer({store,desk,publicOrigin:'http://127.0.0.1',allowInsecu
     const taskId=restored.messages[0].taskId,operation=JSON.parse(readFileSync(join(state,'tasks',taskId,'close-2','client-result.json'),'utf8'));assert.equal(operation.delivery,'validated');
     const result=await consume(await request(path+'/messages','POST',{id:randomUUID(),content:'continue after process recovery'}));assert.equal(result.at(-1).status,'completed');assert.equal(f.requests.length,2);
     writeFileSync(join(f.root,'restart-asserted.json'),JSON.stringify({exitCode:code,restored,secondOperation:operation,providerCalls:f.requests.length},null,2));
-  }finally{if(child&&child.exitCode===null){const done=once(child,'exit');child.kill();await done;}await f.close();}
+  }finally{if(child&&child.exitCode===null&&child.signalCode===null){const done=once(child,'exit');child.kill();await done;}await f.close('restart-desk');}
 });

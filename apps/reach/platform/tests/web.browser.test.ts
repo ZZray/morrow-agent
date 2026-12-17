@@ -6,20 +6,21 @@ import {createServer as httpServer} from 'node:http';
 import type {RequestListener} from 'node:http';
 import {createServer as portServer} from 'node:net';
 import {once} from 'node:events';
-import {mkdirSync,writeFileSync,appendFileSync,readFileSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {writeFileSync,appendFileSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
 import {DeskHost} from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 
 const binary=process.env.REACH_DESK_SIDECAR,playwrightEntry=process.env.REACH_PLAYWRIGHT_ENTRY;
 const prefix='本地测试的原始首段：这一段必须先到达浏览器，才允许上游模型返回结尾。';
 const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 async function availablePort(){const server=portServer();server.listen(0,'127.0.0.1');await once(server,'listening');const address=server.address();assert.ok(address&&typeof address!=='string');const port=address.port;await new Promise<void>(r=>server.close(()=>r()));return port;}
 async function fixture(pin?:string){
-  const root=resolve('work/desk-browser-'+randomUUID());mkdirSync(root,{recursive:true});
+  const {root,releaseRuntime}=createDeskTestRun('desk-browser',binary??process.execPath);
   const inputs=['src/admin/desk.ts','src/admin/desk-settlement.ts','src/admin/desk-images.ts','src/admin/desk.css','src/admin/admin.ts','dist/admin/desk.js','dist/admin/admin.js','platform/src/host.ts','platform/src/store.ts','src/service/server.ts','src/service/admin.ts','src/service/desk-extension.ts','src/admin/admin.ts','src/admin/index.html','src/admin/admin.css','dist/admin/admin.js','platform/tests/web.browser.test.ts',binary??process.execPath].map(path=>({path,sha256:createHash('sha256').update(readFileSync(path)).digest('hex')}));
   writeFileSync(join(root,'started-inputs.json'),JSON.stringify({at:new Date().toISOString(),inputs},null,2));
   const requests:any[]=[],finished=new Set<number>(),releases=new Map<number,()=>void>();
@@ -50,7 +51,7 @@ async function fixture(pin?:string){
     });
   }
   server.listen(appPort,'127.0.0.1');await once(server,'listening');
-  return{root,base,requests,finished,release:(n:number)=>releases.get(n)?.(),desk,store,async close(){await server.shutdown();provider.close();provider.closeAllConnections();await once(provider,'close');}};
+  return{root,base,requests,finished,release:(n:number)=>releases.get(n)?.(),desk,store,async close(){await server.shutdown();releaseRuntime();provider.close();provider.closeAllConnections();await once(provider,'close');}};
 }
 const DEFAULT_PIN='2026';
 // 打开对话页并用控制台 PIN 登录；conversation 给出时直达原对话。

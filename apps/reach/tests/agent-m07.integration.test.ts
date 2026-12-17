@@ -15,6 +15,7 @@ import { invoke } from '../src/controller/mcp.ts';
 import { ReachStore } from '../src/service/store.ts';
 import { reachServer } from '../src/service/server.ts';
 import { DeskHost } from '../platform/src/host.ts';
+import { createDeskTestRun } from '../platform/tests/desk-test-run.ts';
 
 const sidecar = process.env.REACH_DESK_SIDECAR;
 const nodeBinary = process.env.REACH_NODE_BINARY;
@@ -372,8 +373,7 @@ test('Node + MCP guidance applies in-run, deduplicates retries, rejects conflict
 });
 
 test('Reach Desk verifies device ToolArtifact, queries provenance, continues reviewed turns, rejects tampered released.json, and settles guided turns', { timeout: 120000, skip: !sidecar || !nodeBinary }, async () => {
-  const root = resolve('work/desk-m07-' + randomUUID());
-  mkdirSync(root, { recursive: true });
+  const { root, releaseRuntime } = createDeskTestRun('desk-m07', sidecar!);
   let releaseGate = () => {};
   let gated = false;
   const requests: ProviderBody[] = [];
@@ -529,6 +529,7 @@ test('Reach Desk verifies device ToolArtifact, queries provenance, continues rev
       await exited;
     }
     await server.shutdown();
+    releaseRuntime();
     provider.close();
     provider.closeAllConnections();
     await once(provider, 'close');

@@ -6,7 +6,7 @@ import {createServer as portServer} from 'node:net';
 import type {Socket} from 'node:net';
 import {once} from 'node:events';
 import {spawn,spawnSync} from 'node:child_process';
-import {mkdirSync,writeFileSync,readFileSync,appendFileSync,existsSync} from 'node:fs';
+import {writeFileSync,readFileSync,appendFileSync,existsSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {randomUUID,createHash,randomInt} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -15,6 +15,7 @@ import {PNG} from 'pngjs';
 import {ReachStore} from '../../src/service/store.ts';
 import {reachServer} from '../../src/service/server.ts';
 import {DeskHost} from '../src/host.ts';
+import { createDeskTestRun } from './desk-test-run.ts';
 const binary=process.env.REACH_DESK_SIDECAR,nodeBinary=process.env.REACH_NODE_BINARY,desktopBinary=process.env.REACH_DESKTOP_BIN,python=process.env.REACH_DESKTOP_PYTHON,playwright=process.env.REACH_PLAYWRIGHT_ENTRY;
 const sha=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex'),delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 async function until<T>(read:()=>T|Promise<T>,accept:(v:T)=>boolean,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const value=await read();if(accept(value))return value;await delay(60);}throw Error('Local desktop image condition timed out');}
@@ -23,7 +24,7 @@ function child(file:string,args:string[],env:NodeJS.ProcessEnv=process.env){cons
 async function terminate(c:ReturnType<typeof child>|undefined){if(c?.proc.pid&&c.proc.exitCode===null&&c.proc.signalCode===null)spawnSync('taskkill.exe',['/PID',String(c.proc.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});if(c)await c.done;}
 function tool(input:any,id:string){const message=input.messages.find((m:any)=>m.role==='tool'&&m.tool_call_id===id);assert.ok(message,'provider must actually receive '+id);return JSON.parse(message.content);}
 test('actual desktop PNG is identical in Node ledger, Desk cache, typed request, Chrome preview and download',{skip:!binary||!nodeBinary||!desktopBinary||!python||!playwright,timeout:240000},async(t)=>{
-  const root=resolve('work/desk-desktop-image-'+randomUUID());mkdirSync(root,{recursive:true});
+  const {root,releaseRuntime}=createDeskTestRun('desk-desktop-image',binary!);
   const sourcePaths=['platform/src/image-view.ts','platform/src/image-preview.ts','platform/src/device-tools.ts','platform/src/device-images.ts','platform/src/host.ts','platform/src/web.ts','platform/web/images.ts','platform/web/desk.ts','platform/web/desk.css','platform/dist/images.js','platform/dist/desk.js','platform/tests/desktop-image.integration.test.ts','tests/vision-fixture.ps1',binary!,nodeBinary!,desktopBinary!,python!];
   writeFileSync(join(root,'started-inputs.json'),JSON.stringify(sourcePaths.map(path=>({path,sha256:sha(readFileSync(path))})),null,2));
   const statePath=join(root,'surface.json'),stopPath=join(root,'surface.stop'),definition=join(root,'expected.json'),alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',code=Array.from({length:7},()=>alphabet[randomInt(alphabet.length)]).join(''),items=[{shape:'square',color:'red'},{shape:'circle',color:'green'},{shape:'triangle',color:'blue'}];
@@ -91,6 +92,6 @@ test('actual desktop PNG is identical in Node ledger, Desk cache, typed request,
   }finally{
     const cleanupErrors:unknown[]=[];const cleanup=async(action:()=>unknown|Promise<unknown>)=>{try{await action();}catch(error){cleanupErrors.push(error);}};releaseModel();writeFileSync(stopPath,'done');await cleanup(()=>context?.close());
     if(runner?.proc.exitCode===null){const stop=child(nodeBinary!,['--state-dir',nodeState,'host-stop'],env);let timer:ReturnType<typeof setTimeout>|undefined;await cleanup(()=>Promise.race([(async()=>{const ended=await stop.done;assert.equal(ended.code,0,ended.errors);await runner!.done;})(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('Local host stop timed out')),20000);})]));clearTimeout(timer);await cleanup(()=>terminate(stop));await cleanup(()=>terminate(runner));}
-    await cleanup(()=>terminate(form));if(!helperPid)await cleanup(()=>{for(const op of reach.operations(session.user.id) as any[]){if(JSON.parse(op.command_json).kind==='desktop.describe'&&op.result_json){const original=JSON.parse(op.result_json);if(Number.isSafeInteger(original.helperPid))helperPid=original.helperPid;}}});let helperExited:boolean|null=null;if(helperPid)try{process.kill(helperPid,0);helperExited=false;}catch{helperExited=true;}writeFileSync(join(root,'processes.json'),JSON.stringify({node:runner?.logs(),form:form?.logs(),helperPid,helperExited,cleanupErrors:cleanupErrors.map(String)},null,2));await cleanup(()=>server.shutdown());await cleanup(async()=>{provider.close();provider.closeAllConnections();await once(provider,'close');});t.signal.removeEventListener('abort',abort);console.log(JSON.stringify({deskDesktopImageEvidence:root}));if(helperPid)assert.equal(helperExited,true,'retained desktop helper must exit with host');if(cleanupErrors.length)throw new AggregateError(cleanupErrors,'Local fixture cleanup failed');
+    await cleanup(()=>terminate(form));if(!helperPid)await cleanup(()=>{for(const op of reach.operations(session.user.id) as any[]){if(JSON.parse(op.command_json).kind==='desktop.describe'&&op.result_json){const original=JSON.parse(op.result_json);if(Number.isSafeInteger(original.helperPid))helperPid=original.helperPid;}}});let helperExited:boolean|null=null;if(helperPid)try{process.kill(helperPid,0);helperExited=false;}catch{helperExited=true;}writeFileSync(join(root,'processes.json'),JSON.stringify({node:runner?.logs(),form:form?.logs(),helperPid,helperExited,cleanupErrors:cleanupErrors.map(String)},null,2));await cleanup(async()=>{await server.shutdown();releaseRuntime();});await cleanup(async()=>{provider.close();provider.closeAllConnections();await once(provider,'close');});t.signal.removeEventListener('abort',abort);console.log(JSON.stringify({deskDesktopImageEvidence:root}));if(helperPid)assert.equal(helperExited,true,'retained desktop helper must exit with host');if(cleanupErrors.length)throw new AggregateError(cleanupErrors,'Local fixture cleanup failed');
   }
 });

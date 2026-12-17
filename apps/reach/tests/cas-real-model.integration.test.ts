@@ -14,6 +14,7 @@ import { invoke } from '../src/controller/mcp.ts';
 import { ReachStore } from '../src/service/store.ts';
 import { reachServer } from '../src/service/server.ts';
 import { DeskHost } from '../platform/src/host.ts';
+import { createDeskTestRun } from '../platform/tests/desk-test-run.ts';
 
 const casKey = process.env.CAS_API_KEY?.trim() ?? '';
 const casEndpoint = process.env.CAS_BASE_URL?.trim() ?? 'https://cas.ciqtek.com/v1';
@@ -305,8 +306,7 @@ test('CAS real model drives Reach Desk multi-turn Session recall and paired Node
   skip: !casKey || !sidecar || !nodeBinary,
   timeout: 240000,
 }, async () => {
-  const root = resolve('work/cas-real-desk-' + randomUUID());
-  mkdirSync(root, { recursive: true });
+  const { root, releaseRuntime } = createDeskTestRun('cas-real-desk', sidecar!);
 
   // Local in-memory forwarder keeps CAS_API_KEY exclusively in this process's closure;
   // DeskHost and morrow-agent-jsonl receive only a disposable loopback grant token.
@@ -465,6 +465,7 @@ test('CAS real model drives Reach Desk multi-turn Session recall and paired Node
       await exited;
     }
     await server.shutdown();
+    releaseRuntime();
     forwarder.close();
     forwarder.closeAllConnections();
     await once(forwarder, 'close');
